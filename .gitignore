@@ -24,3 +24,6 @@ ops/sql_eval.py
 ops/v4_build_novel.py
 ops/v4_eval.py
 ops/v4_report.py
+
+# Personal thesis drafts
+docs/thesis/
