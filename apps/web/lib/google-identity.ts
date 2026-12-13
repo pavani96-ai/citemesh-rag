@@ -32,7 +32,7 @@ declare global {
 
 /** The loaded Identity Services API, or null before the script has run. */
 export function googleApi(): GoogleIdApi | null {
-  return window.google?.accounts.id ?? null;
+  return window.google?.accounts?.id ?? null;
 }
 
 /** Add the Identity Services script once and resolve when it has loaded. */

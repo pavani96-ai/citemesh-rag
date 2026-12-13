@@ -651,6 +651,18 @@ textarea {
   background: var(--accent-soft);
 }
 
+.add-drive {
+  width: 100%;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+}
+
+.add-drive:disabled {
+  cursor: default;
+  color: var(--muted);
+}
+
 .add-files.busy {
   cursor: progress;
   color: var(--muted);

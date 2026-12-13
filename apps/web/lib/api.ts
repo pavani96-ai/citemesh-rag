@@ -163,6 +163,20 @@ export async function uploadFiles(
   });
 }
 
+/** Have the API copy files picked in Google Drive. One result per file, like an upload. */
+export async function importFromDrive(
+  base: string,
+  collectionId: string,
+  accessToken: string,
+  fileIds: string[],
+): Promise<UploadResult[]> {
+  return requestJson<UploadResult[]>(`${base}/collections/${collectionId}/uploads/drive`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ access_token: accessToken, file_ids: fileIds }),
+  });
+}
+
 /** Queue indexing for one stored upload. One request per file keeps failures per file. */
 export async function ingestUpload(
   base: string,
