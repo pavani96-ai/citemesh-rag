@@ -492,6 +492,12 @@ ANSWER_CUT_OFF = "The model stopped before the answer was complete. Ask a narrow
 GENERATION_UNAVAILABLE = "Gemini generation is unavailable."
 SEARCH_UNAVAILABLE = "Search service unavailable."
 QUEUE_UNAVAILABLE = "The job queue is unavailable. Try again in a few minutes."
+DRIVE_SIGN_IN_AGAIN = "Google Drive access expired or was refused. Choose the files again."
+DRIVE_NOT_FOUND = "This file was not found in Drive, or access to it was not given."
+DRIVE_UNSUPPORTED = "This kind of Drive item cannot be imported."
+DRIVE_TOO_BIG_TO_EXPORT = "This Google file is over Drive's 10 MB export limit."
+DRIVE_TOO_LARGE = "The file is larger than the {limit_mb} MB limit."
+DRIVE_UNAVAILABLE = "Google Drive did not answer. Try again shortly."
 UPLOAD_BATCH_TOO_BIG = (
     "Upload batch is over {limit_mb} MB in total. Send fewer or smaller files."
 )

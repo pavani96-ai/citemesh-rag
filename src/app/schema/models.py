@@ -77,6 +77,13 @@ class LinkUpload(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
 
 
+class DriveFile(BaseModel):
+    """The name and type Google Drive gives for one file."""
+
+    name: str = Field(min_length=1)
+    mime_type: str = Field(validation_alias="mimeType")
+
+
 class UploadResult(BaseModel):
     """Per-file outcome. Only stored files may be ingested."""
 

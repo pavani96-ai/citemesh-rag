@@ -155,6 +155,14 @@ class Settings(BaseSettings):
     # within this time, and at most this many redirects are followed (each one is checked again).
     url_fetch_timeout_s: float = Field(30.0, gt=0, validation_alias="URL_FETCH_TIMEOUT_S")
     url_fetch_max_redirects: int = Field(3, ge=0, le=10, validation_alias="URL_FETCH_MAX_REDIRECTS")
+    # Google Drive import: each call's time limit, its attempts and first wait on a rate limit or
+    # server error, and the longest Retry-After that is waited out.
+    drive_timeout_s: float = Field(60.0, gt=0, validation_alias="DRIVE_TIMEOUT_S")
+    drive_max_attempts: int = Field(3, ge=1, le=10, validation_alias="DRIVE_MAX_ATTEMPTS")
+    drive_retry_base_s: float = Field(1.0, ge=0, validation_alias="DRIVE_RETRY_BASE_S")
+    drive_retry_after_max_s: float = Field(
+        20.0, ge=0, validation_alias="DRIVE_RETRY_AFTER_MAX_S"
+    )
     # Most originals one ingest request may queue at once.
     max_batch_files: int = Field(50, validation_alias="MAX_BATCH_FILES")
     # Structured sheets over these limits fail the import instead of being cut short.
