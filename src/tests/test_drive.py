@@ -227,3 +227,21 @@ def test_the_route_needs_edit_access_and_a_plain_id(
         app.dependency_overrides.clear()
     assert [r["status"] for r in stored.json()] == ["stored"]
     assert path.status_code == 422 and reader.status_code == 403
+
+
+def test_a_bad_request_never_echoes_the_token() -> None:
+    """A validation reply says what is wrong without repeating what was sent."""
+    client, url = TestClient(app), f"/collections/{uuid4()}/uploads/drive"
+    secret = "secret-token-" + "x" * 8
+    app.dependency_overrides[get_db] = lambda: None
+    try:
+        replies = [
+            client.post(url, json={"access_token": secret}),
+            client.post(url, json={"access_token": "short-9x", "file_ids": ["a00000000000"]}),
+            client.post(url, json={"access_token": secret, "file_ids": ["../x"]}),
+        ]
+    finally:
+        app.dependency_overrides.clear()
+    assert [reply.status_code for reply in replies] == [422, 422, 422]
+    assert not any(secret in reply.text or "short-9x" in reply.text for reply in replies)
+    assert replies[0].json()["detail"][0]["loc"] == ["body", "file_ids"]

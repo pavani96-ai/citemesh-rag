@@ -8,6 +8,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from opentelemetry.trace import Span
@@ -67,6 +69,15 @@ app.add_middleware(
     allow_methods=CORS_METHODS, allow_headers=CORS_HEADERS, expose_headers=["x-request-id"],
 )
 app.include_router(router)
+
+
+@app.exception_handler(RequestValidationError)
+async def report_invalid_request(
+    _request: Request, error: RequestValidationError
+) -> JSONResponse:
+    """Say which fields are wrong without repeating what was sent: a body can hold a token."""
+    errors = [{k: v for k, v in item.items() if k != "input"} for item in error.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
 
 @app.exception_handler(RuntimeError)
