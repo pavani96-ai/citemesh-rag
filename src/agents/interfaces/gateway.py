@@ -3,7 +3,8 @@
 Design: docs/design-research-ui.md. The answer is streamed as server-sent events in the framing
 of RAG chat: `status` (a finished step and the next one), `delta` (the next words of the answer
 being written; a null text discards them), `answer` (the checked answer, as soon as it exists),
-then `done` (the same answer, once the conversation is saved), or `error`.
+then `done` (the same answer, once the turn is saved; `saved` is false when it could not
+be), or `error`.
 Passage and answer text goes out as data; the browser renders it as text.
 
 `POST /papers/add` queues the arXiv papers the user picked from an answer's suggestions: a
@@ -22,7 +23,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -33,13 +34,19 @@ from opentelemetry import trace
 
 from agents.cache.answer_cache import AnswerCache, DocumentLister, build_answer_cache, stream_cached
 from agents.exceptions import ArxivError, ModelOutputError, RagError, WorkerError
+from agents.interfaces.saved_turns import FinishedTurn, SavedTurns
 from agents.interfaces.schemas import AddPapersRequest, QueryRequest
 from agents.llm import prompts
 from agents.retrieval.auth import bearer_token, user_token_scope
 from agents.retrieval.models import DocumentOut
 from agents.supervisor import checkpoints
 from agents.supervisor.graph import MeshGraph
-from agents.supervisor.research import build_supervisor_graph, resolve_conversation
+from agents.supervisor.research import (
+    build_supervisor_graph,
+    has_history,
+    resolve_conversation,
+    restore_history,
+)
 from agents.supervisor.schemas import (
     ResearchAnswer,
     ResearchDelta,
@@ -119,9 +126,27 @@ def error_payload(exc: RagError | ModelOutputError) -> dict[str, Any]:
     return {"detail": str(exc)}
 
 
+async def continue_conversation(
+    graph: MeshGraph, body: QueryRequest, settings: Settings, owner: str | None,
+    saved: SavedTurns | None,
+) -> UUID:
+    """Return the conversation this question runs in, its memory restored from the saved turns
+    when the run-state checkpoints have expired. An ID that is not the caller's starts anew."""
+    conversation_id = await resolve_conversation(graph, body.conversation_id, owner)
+    if saved is None or body.conversation_id != conversation_id or graph.checkpointer is None:
+        return conversation_id
+    if await has_history(graph, conversation_id):
+        return conversation_id
+    turns = await saved.load(body.collection_id, conversation_id)
+    if turns is None:
+        return uuid4()
+    await restore_history(graph, conversation_id, body.collection_id, turns, settings, owner)
+    return conversation_id
+
+
 async def research_frames(
     graph: MeshGraph, body: QueryRequest, settings: Settings, cache: AnswerCache | None = None,
-    resolver: UserResolver | None = None,
+    resolver: UserResolver | None = None, saved: SavedTurns | None = None,
 ) -> AsyncIterator[str]:
     """Run the question (or take its cached answer) and yield its `status` frames, then `done`.
 
@@ -141,7 +166,7 @@ async def research_frames(
     metadata = {"collection_id": str(body.collection_id)}
     with tracing.job_trace("research", {"question": query}, metadata=metadata) as step:
         owner = str(await resolver()) if resolver is not None else None
-        conversation_id = await resolve_conversation(graph, body.conversation_id, owner)
+        conversation_id = await continue_conversation(graph, body, settings, owner, saved)
         details = {"conversation_id": str(conversation_id)}
         if owner is not None:
             start_log_context(user_id=owner, conversation_id=str(conversation_id))
@@ -150,9 +175,11 @@ async def research_frames(
             events = stream_cached(
                 cache, graph, query, body.collection_id, settings, conversation_id, owner
             )
+            statuses: list[dict[str, Any]] = []
             async for event in events:
                 if isinstance(event, ResearchStatus):
-                    yield sse_frame("status", status_payload(event))
+                    statuses.append(status_payload(event))
+                    yield sse_frame("status", statuses[-1])
                 elif isinstance(event, ResearchDelta):
                     yield sse_frame("delta", {"text": event.text})
                 elif isinstance(event, ResearchAnswer):
@@ -168,13 +195,19 @@ async def research_frames(
                         duration_ms=round((time.perf_counter() - started) * 1000, 1),
                     )
                     payload = {**done_payload(event), "conversation_id": str(conversation_id)}
+                    if saved is not None:
+                        elapsed = round((time.perf_counter() - started) * 1000)
+                        turn = FinishedTurn(query, payload, statuses, elapsed)
+                        payload["saved"] = await saved.save(
+                            body.collection_id, conversation_id, turn
+                        )
                     yield sse_frame("done", payload)
 
 
 async def query_events(
     graph: MeshGraph, body: QueryRequest, settings: Settings, token: str | None = None,
     cache: AnswerCache | None = None, resolver: UserResolver | None = None,
-    research_check: CollectionCheck | None = None,
+    research_check: CollectionCheck | None = None, saved: SavedTurns | None = None,
 ) -> AsyncIterator[str]:
     """Run the question as the token's user and yield its events; a failure is one `error` event.
 
@@ -187,7 +220,7 @@ async def query_events(
                 logger.info("collection_not_research")
                 yield sse_frame("error", {"detail": prompts.NOT_A_RESEARCH_COLLECTION})
                 return
-            async for frame in research_frames(graph, body, settings, cache, resolver):
+            async for frame in research_frames(graph, body, settings, cache, resolver, saved):
                 yield frame
     except (RagError, ModelOutputError) as exc:
         logger.error("research_failed", error=type(exc).__name__)
@@ -314,7 +347,7 @@ async def open_saver(stack: AsyncExitStack, settings: Settings) -> AsyncPostgres
 def create_app(
     settings: Settings, graph: MeshGraph | None = None, cache: AnswerCache | None = None,
     resolver: UserResolver | None = None, research_check: CollectionCheck | None = None,
-    mesh: Caller | None = None,
+    mesh: Caller | None = None, saved: SavedTurns | None = None,
 ) -> FastAPI:
     """Build the gateway. Without a graph it builds one over the configured RAG and Gemini.
 
@@ -322,7 +355,8 @@ def create_app(
     cache unless AGENT_CACHE_TTL_SECONDS is 0. The user resolver is the one given, or (with its
     own graph) the retrieval worker's `who_am_i`. The research check is the one given, or the
     retrieval worker's `get_collection`. `/papers/add` runs on the given mesh, or its own
-    graph's.
+    graph's. Turns are saved through the given store, or (with its own graph) the retrieval
+    worker.
     """
 
     @asynccontextmanager
@@ -337,6 +371,7 @@ def create_app(
         app.state.cache = build_answer_cache(settings, document_lister(setup.mesh, settings))
         app.state.resolver = user_resolver(setup.mesh, settings)
         app.state.research_check = collection_checker(setup.mesh, settings)
+        app.state.saved = SavedTurns(setup.mesh, settings)
         try:
             async with AsyncExitStack() as stack:
                 saver = await open_saver(stack, settings)
@@ -363,6 +398,7 @@ def create_app(
     app.state.resolver = resolver
     app.state.research_check = research_check
     app.state.mesh = mesh
+    app.state.saved = saved
     origins = [item.strip() for item in settings.web_origins.split(",") if item.strip()]
     app.add_middleware(
         CORSMiddleware, allow_origins=origins, allow_methods=prompts.CORS_METHODS,
@@ -385,7 +421,7 @@ def create_app(
         """Stream one research run as server-sent events, calling the RAG as the caller."""
         events = query_events(
             app.state.graph, body, settings, token, app.state.cache, app.state.resolver,
-            app.state.research_check,
+            app.state.research_check, app.state.saved,
         )
         return StreamingResponse(
             events, media_type="text/event-stream", headers={"Cache-Control": "no-cache"}

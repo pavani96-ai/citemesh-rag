@@ -24,17 +24,20 @@ Read at the start of every session. One line per decision. Full details, measure
 - **Speed:** services warm up at start; one Gemini retry layer; clear follow-ups are not rewritten; older turns are summarized beside the answer; written answers stream; agents wait 120 s for the RAG.
 - **QueryMesh behavior:** `jev` picks the path; asks which paper is meant when nothing is named; passages are graded by the answer model and kept across rounds; answers may use tables; `regression-checker` runs after each fix.
 
+### Added 2026-12-13
+- **Saved QueryMesh conversations:** listed like Chat's, with the step trail, sources, and suggested papers (chat tables, `kind`, migration 0024, saved through the API). Small-model titles for Chat and QueryMesh.
+- **Checked in the running app:** a QueryMesh conversation saved, reopened, and took a follow-up. Delete and the new Chat titles were not tried in the browser.
+- **Billing:** the closed Google Cloud billing account was reopened by adding a card; Vertex works again.
+
 ## Next
 
-1. Saved QueryMesh conversations, listed like Chat's, with titles written from the content (Chat too).
-2. A full code review.
-3. Rest of the agent eval (about 61 questions, manual, about ₹100), then custom RAG `/chat`.
-4. After the evals: images and figures in answers; restore the sign-in requirement, cache TTL, and graph build timeout; run the v4 eval against the table-friendly answer format before merging.
+1. A full code review.
+2. Rest of the agent eval (about 61 questions, manual, about ₹100), then custom RAG `/chat`.
+3. After the evals: images and figures in answers; restore the sign-in requirement, cache TTL, and graph build timeout; run the v4 eval against the table-friendly answer format before merging.
 
 ## Open items
 
-- **Blocker (2026-12-12, night): Google Cloud refuses Gemini calls with 403 "billing to be enabled".** The grader and discovery workers cannot start until the owner restores billing on the project. Nothing that calls Vertex works until then.
-- Today's work is not committed (branch `feature/querymesh-merge`).
+- Model calls log `cost_usd` 0.0 (seen 2026-12-13): no prices reach the containers, so the per-question cost cap cannot stop anything.
 - Not built: cloud deployment (Terraform, GKE, CI), leases and reconciler, Redis turn cache. `CLAUDE.md` lists `infra/terraform/`, which does not exist.
 - Not measured: the multihop passage check, the routing eval, graph on vs off, the Gemini client reuse; clean-eval fixes of 2026-12-07 not rerun on their rows.
 - Graph multihop p50 16-22 s against a 9.3 s budget.

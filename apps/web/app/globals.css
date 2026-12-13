@@ -483,13 +483,6 @@ textarea {
   width: 100%;
 }
 
-.clear-confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  font-size: 0.9rem;
-}
-
 .sidebar-heading {
   font-family: var(--font-ui-stack);
   font-size: 0.9rem;
@@ -517,6 +510,13 @@ textarea {
 
 /* The actions sit over the end of the title, so hidden ones take no width. They show on hover,
    on keyboard focus, on the open chat, and always on touch screens. */
+.clear-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+}
+
 .conversation-actions {
   position: absolute;
   top: 50%;

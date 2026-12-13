@@ -22,9 +22,11 @@ import {
   getConversation,
   listConversations,
   resolveWorkspaceId,
+  TITLE_REFRESH_MS,
 } from "../../lib/api";
 import { AnswerText, SourcePanel } from "../components/answer";
 import { DocumentsPanel } from "../components/documents-panel";
+import { DeleteIcon } from "../components/icons";
 import { StudioShell } from "../components/studio-shell";
 import { useElapsed } from "../components/use-elapsed";
 import {
@@ -71,22 +73,6 @@ function DownloadIcon() {
         fill="none"
         stroke="currentColor"
         strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-/** A small trash can, for "delete". */
-function DeleteIcon() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-      <path
-        d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4m2-4v4"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -282,6 +268,10 @@ export default function ChatPage() {
         setMessages(detail.messages);
       }
       await refreshList();
+      if (activeId === null) {
+        // A new chat is named just after its answer: read the list once more.
+        window.setTimeout(() => void refreshList().catch(() => undefined), TITLE_REFRESH_MS);
+      }
     } catch (caught) {
       setMessages((previous) =>
         previous.filter((item) => item.id !== PENDING_USER && item.id !== PENDING_ASSISTANT),

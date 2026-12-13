@@ -17,14 +17,12 @@ import {
   nextDraft,
   lastGrade,
   limitNote,
-  MAX_STORED_RUNS,
   clearConversation,
   forgetResearchSession,
   loadConversation,
-  loadRuns,
+  runsFromMessages,
   meshChip,
   saveConversation,
-  saveRuns,
   suggestions,
   timelineLines,
 } from "../lib/research-stream";
@@ -216,38 +214,32 @@ function finishedRun(id: number, answer = "An answer [1].") {
   return { id, question: `q${id}`, statuses: [], done, startedAt: id, elapsedMs: 1200 };
 }
 
-test("finished runs come back after a reload; a working run, bad JSON and bad entries are skipped", () => {
-  const storage = fakeStorage();
-  const working = { ...finishedRun(3), done: null };
-  saveRuns("col-1", [finishedRun(1), finishedRun(2), working], storage);
-  assert.deepEqual(loadRuns("col-1", storage).map((run) => run.id), [1, 2]);
-  assert.equal(loadRuns("col-1", storage)[0].done?.citations[0].text, "passage");
-  assert.deepEqual(loadRuns("col-2", storage), []);
-  storage.values.set("knowledge-studio.mesh-runs.col-3", "{not json");
-  assert.deepEqual(loadRuns("col-3", storage), []);
-  storage.values.set("knowledge-studio.mesh-runs.col-4", JSON.stringify([{ id: 1 }, finishedRun(5)]));
-  assert.deepEqual(loadRuns("col-4", storage).map((run) => run.id), [5]);
-  saveRuns("col-1", [], storage);
-  assert.deepEqual(loadRuns("col-1", storage), []);
+test("a saved conversation comes back as runs with their answers and steps", () => {
+  const research = {
+    citations: finishedRun(1).done.citations,
+    statuses: [{ step: "retrieve", text: "Searched", next: "grade", found: 2, kept: null }],
+    suggested_papers: [],
+    limited_by: null,
+    trace_id: "t",
+    elapsed_ms: 900,
+  };
+  const at = "2026-12-13T00:00:00Z";
+  const runs = runsFromMessages([
+    { id: "1", role: "user", content: "q1", citations: [], created_at: at },
+    { id: "2", role: "assistant", content: "A [1].", citations: [], created_at: at, research },
+    { id: "3", role: "user", content: "unanswered", citations: [], created_at: at },
+  ]);
+  assert.equal(runs.length, 1);
+  assert.deepEqual([runs[0].question, runs[0].elapsedMs], ["q1", 900]);
+  assert.equal(runs[0].done?.answer, "A [1].");
+  assert.equal(runs[0].done?.citations[0].text, "passage");
+  assert.equal(runs[0].statuses[0].step, "retrieve");
 });
 
-test("a tab keeps the latest runs only, and a full storage drops the oldest first", () => {
+test("signing out forgets every collection's conversation but not other keys", () => {
   const storage = fakeStorage();
-  const many = Array.from({ length: MAX_STORED_RUNS + 5 }, (_, index) => finishedRun(index + 1));
-  saveRuns("col-1", many, storage);
-  const kept = loadRuns("col-1", storage);
-  assert.equal(kept.length, MAX_STORED_RUNS);
-  assert.equal(kept[0].id, 6);
-  const small = fakeStorage(JSON.stringify([finishedRun(8), finishedRun(9)]).length);
-  saveRuns("col-1", [finishedRun(7), finishedRun(8), finishedRun(9)], small);
-  assert.deepEqual(loadRuns("col-1", small).map((run) => run.id), [8, 9]);
-});
-
-test("signing out forgets every collection's runs and conversation but not other keys", () => {
-  const storage = fakeStorage();
-  saveRuns("col-1", [finishedRun(1)], storage);
-  saveRuns("col-2", [finishedRun(2)], storage);
   saveConversation("col-1", "3f2b8c1e-5d4a-4b7e-9c61-0a1b2c3d4e5f", storage);
+  storage.values.set("knowledge-studio.ask-runs.col-2", "[]");
   storage.values.set("other.key", "kept");
   forgetResearchSession(storage);
   assert.deepEqual([...storage.values.keys()], ["other.key"]);

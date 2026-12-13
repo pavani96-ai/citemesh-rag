@@ -263,6 +263,15 @@ class Settings(BaseSettings):
     judge_ai_studio: bool = Field(False, validation_alias="JUDGE_AI_STUDIO")
     # RAG query engine: the model that writes answers in /collections/{id}/ask.
     gemini_model: str = Field("gemini-3.5-flash", validation_alias="GEMINI_MODEL")
+    # Conversation titles (owner, 2026-12-12): the small model names a new chat or research
+    # conversation from its first question and answer. Longer titles are cut; the answer is
+    # read only up to CONVERSATION_TITLE_INPUT_CHARS.
+    conversation_title_max_chars: int = Field(
+        60, ge=20, le=200, validation_alias="CONVERSATION_TITLE_MAX_CHARS"
+    )
+    conversation_title_input_chars: int = Field(
+        1500, ge=200, validation_alias="CONVERSATION_TITLE_INPUT_CHARS"
+    )
     # Small, cheap model for conversation summaries. Summaries never need the answer model.
     gemini_summary_model: str = Field(
         "gemini-3.5-flash-lite", validation_alias="GEMINI_SUMMARY_MODEL"

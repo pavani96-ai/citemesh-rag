@@ -22,9 +22,9 @@ sketch below predates the menu: read its left column as the page's own session s
 |                     |  again when they do not, then writes a cited     | "RAPTOR builds |
 | [Documents][Research]|  answer.                                         |  a tree by ..."|
 |                     |                                                  |                |
-| [ Clear session ]   |  You asked                                       | [Open page 7 ] |
+| [ New question ]    |  You asked                                       | [Open page 7 ] |
 |                     |  How does RAPTOR differ from Self-RAG?           |                |
-| This session        |                                                  |                |
+| Conversations       |                                                  |                |
 |                     |  Researching                          12.4 s     |                |
 |                     |   o  Searched: 8 passages    [........]          |                |
 |                     |   |  Checked: kept 3 of 8    [###.....]          |                |
@@ -100,14 +100,8 @@ one more model call).
 - **Answers:** each side's text with `[n]` buttons that open the shared source panel, then
   "Sources: N via RAG, M via Mesh" and the time of the slower side.
 - **One side failing** shows its message in its own card; the other side still answers.
-- **Kept in the tab, not on the server (owner, 2026-12-11):** the finished runs (question, steps,
-  answer and the cited passages, latest 20) and the conversation ID are kept per collection in the
-  tab's sessionStorage, so a reload or a move to another page shows the earlier answers instead of
-  asking the model again, and the screen matches what QueryMesh remembers. A run still working is
-  not kept. "Clear session" (asks first, on the page itself since a browser can block a popup;
-  renamed from "New question" on 2026-12-12) clears them for the collection; sign-out clears every collection's.
-  They go when the tab closes. The conversation ID is shared with the Unified ask page, the runs
-  are not. This replaces the earlier rule that answers are not saved.
+- **Ask runs are kept in the tab (owner, 2026-12-11):** the finished Unified ask runs (latest 20) and the QueryMesh conversation ID are kept per collection in the tab's sessionStorage, so a reload or a move to another page shows them without asking the model again; sign-out clears them.
+- **Research conversations are saved on the server (owner, 2026-12-12):** the sidebar lists them by title, like Chat; opening one shows each question with its step trail, answer, sources, and suggested papers. "New question" starts a new one; delete asks first, on the page itself since a browser can block a popup.
 
 Left out of the mockup because the backend has no data for it: the Auto route / Vector / Keyword /
 Graph chips and the weight bar (the API sends no per-question weights), a single merged answer,

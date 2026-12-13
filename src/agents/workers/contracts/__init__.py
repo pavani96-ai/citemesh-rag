@@ -42,6 +42,14 @@ from agents.workers.contracts.grader import (
     SummarizeReport,
     SummarizeTask,
 )
+from agents.workers.contracts.history import (
+    GET_CONVERSATION,
+    SAVE_TURN,
+    ConversationReport,
+    ConversationTask,
+    SaveTurnReport,
+    SaveTurnTask,
+)
 from agents.workers.contracts.ingestion import (
     INGEST_PAPER,
     INGEST_STATUS,
@@ -82,10 +90,12 @@ from agents.workers.contracts.synthesizer import (
 SKILLS: tuple[SkillSpec, ...] = (
     SEARCH, ASK, LIST_PAPERS, GRADE, REWRITE, CLASSIFY, CONDENSE, SUMMARIZE, WRITE,
     CHECK_CITATIONS, FIND_PAPERS, SEARCH_ARXIV, GET_PAPER, INGEST_PAPER,
-    INGEST_STATUS, RECONCILE_PAPERS, WHO_AM_I, GET_COLLECTION,
+    INGEST_STATUS, RECONCILE_PAPERS, WHO_AM_I, GET_COLLECTION, SAVE_TURN, GET_CONVERSATION,
 )
 
 __all__ = [
+    "GET_CONVERSATION", "SAVE_TURN", "ConversationReport", "ConversationTask", "SaveTurnReport",
+    "SaveTurnTask",
     "ASK", "CHECK_CITATIONS", "CLASSIFY", "CONDENSE", "FIND_PAPERS", "GET_COLLECTION", "GET_PAPER",
     "GRADE",
     "INGEST_PAPER", "INGEST_STATUS", "LIST_PAPERS", "RECONCILE_PAPERS", "REWRITE",

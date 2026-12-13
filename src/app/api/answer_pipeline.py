@@ -66,7 +66,7 @@ async def resolve_conversation(
     if body.conversation_id is None:
         return await _create_conversation(db, body, collection_id, workspace_id, user_id)
     if await conversations.conversation_title(
-        db, body.conversation_id, collection_id, user_id
+        db, body.conversation_id, collection_id, user_id, "chat"
     ) is None:
         raise HTTPException(status_code=404, detail="Unknown conversation.")
     return body.conversation_id
@@ -269,7 +269,7 @@ async def ask_history(
     if body.conversation_id is None:
         return [], ""
     if await conversations.conversation_title(
-        db, body.conversation_id, collection_id, user_id
+        db, body.conversation_id, collection_id, user_id, "chat"
     ) is None:
         raise HTTPException(status_code=404, detail="Unknown conversation.")
     store = memory.PostgresChatStore(database_url=settings.database_url)

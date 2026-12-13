@@ -9,8 +9,9 @@ from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import contextmanager
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from app.api import (
     answer_pipeline,
@@ -20,6 +21,7 @@ from app.api import (
     embedding_change,
     question_router,
     rate_limit,
+    research_history,
     upload_pipeline,
 )
 from app.config.settings import Settings, get_settings
@@ -37,6 +39,7 @@ from app.observability.metrics import record_answer_outcome
 from app.rag.providers.embedder import Embedder, get_embedder
 from app.rag.routing.classifier import small_talk_reply
 from app.rag.routing.rewriter import rewrite_question
+from app.rag.services import conversation_titles
 from app.rag.services.hybrid_pipeline import search_reranked
 from app.rag.storage.document_storage import ObjectStorage, get_storage
 from app.schema import models
@@ -435,23 +438,42 @@ async def chat_stream(
         db, embedder, collection_id, workspace_id, body, settings, user_id, turn, search, routed,
         clock,
     )
+    saved: dict[str, str] = {}
     return StreamingResponse(
-        trace.stream(_counted(events, route, trace)), media_type="text/event-stream",
+        trace.stream(_counted(events, route, trace, saved)), media_type="text/event-stream",
         headers={"cache-control": "no-cache"},
+        # Runs after the stream has closed, so the title's model call never holds the answer.
+        background=BackgroundTask(
+            _name_conversation, settings, turn.conversation_id, body.query, saved
+        ),
     )
 
 
 async def _counted(
-    frames: AsyncIterator[str], route: str, trace: tracing.RequestTrace
+    frames: AsyncIterator[str], route: str, trace: tracing.RequestTrace, saved: dict[str, str]
 ) -> AsyncIterator[str]:
-    """Pass a chat turn's frames through, recording its outcome from the done or error frame."""
+    """Pass a chat turn's frames through, recording its outcome from the done or error frame.
+
+    The saved answer of a `done` frame is put in `saved`.
+    """
     async for frame in frames:
         event, data = _final_frame(frame)
         if event == "done":
-            _record_outcome(trace, route, answer_outcome(str(data.get("answer", ""))))
+            saved["answer"] = str(data.get("answer", ""))
+            _record_outcome(trace, route, answer_outcome(saved["answer"]))
         elif event == "error":
             _record_outcome(trace, route, "error")
         yield frame
+
+
+async def _name_conversation(
+    settings: Settings, conversation_id: UUID, question: str, saved: dict[str, str]
+) -> None:
+    """Title a new chat once its turn is saved; a turn that failed saved nothing."""
+    if "answer" in saved:
+        await conversation_titles.name_new_conversation(
+            settings, conversation_id, question, saved["answer"]
+        )
 
 
 def _final_frame(frame: str) -> tuple[str, dict]:
@@ -540,12 +562,31 @@ def _ended_on_error(trace: tracing.RequestTrace) -> Iterator[None]:
     "/collections/{collection_id}/conversations", response_model=list[models.ConversationOut]
 )
 async def list_collection_conversations(
-    collection_id: UUID, db: AsyncDb = DB,
+    collection_id: UUID, kind: models.ConversationKind = "chat", db: AsyncDb = DB,
     user_id: UUID = Depends(auth.current_user_id),
 ) -> list[dict]:
-    """List the signed-in user's conversations in the collection, newest first."""
+    """List the signed-in user's chat or research conversations in the collection, newest
+    first."""
     await auth.authorize_collection(db, collection_id, user_id)
-    return await conversations.list_conversations(db, collection_id, user_id)
+    return await conversations.list_conversations(db, collection_id, user_id, kind)
+
+
+@router.post(
+    "/collections/{collection_id}/conversations/{conversation_id}/research-turns",
+    response_model=models.ResearchTurnOut, dependencies=[Depends(rate_limit.limit_saves)],
+)
+async def save_research_turn(
+    collection_id: UUID, conversation_id: UUID, body: models.ResearchTurnIn,
+    tasks: BackgroundTasks, db: AsyncDb = DB,
+    settings: Settings = Depends(get_settings), user_id: UUID = Depends(auth.current_user_id),
+) -> models.ResearchTurnOut:
+    """Save one finished QueryMesh turn in the caller's research conversation (the gateway
+    calls this). The first turn creates and names the conversation; an ID that is someone
+    else's, or a chat's, returns 404."""
+    workspace_id = await auth.authorize_collection(db, collection_id, user_id)
+    return await research_history.save_turn(
+        db, settings, collection_id, conversation_id, workspace_id, user_id, body, tasks
+    )
 
 
 @router.get(

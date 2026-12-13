@@ -569,6 +569,28 @@ async def resolve_conversation(
     return uuid4() if owner and saved and saved != owner else conversation_id
 
 
+async def restore_history(
+    graph: MeshGraph, conversation_id: UUID, collection_id: UUID, turns: list[Turn],
+    settings: Settings, owner: str | None = None,
+) -> None:
+    """Put a saved conversation's last turns back into its thread (its checkpoints expired).
+
+    Only the turns the memory keeps word for word; a lost rolling summary is not rebuilt.
+    """
+    keep = settings.agent_history_turns
+    if graph.checkpointer is None or keep == 0 or not turns:
+        return
+    update = {
+        "collection_id": collection_id, "history": turns[-keep:], "owner": owner or "",
+    }
+    try:
+        await graph.aupdate_state(
+            thread_config(str(conversation_id)), update, as_node="remember"
+        )
+    except Exception as exc:  # the saver being down never fails the question
+        logger.warning("history_not_restored", error=type(exc).__name__)
+
+
 async def record_cached_turn(
     graph: MeshGraph, conversation_id: UUID | None, collection_id: UUID, question: str,
     answer: CitedAnswer, settings: Settings, owner: str | None = None,

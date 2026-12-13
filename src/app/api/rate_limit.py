@@ -24,6 +24,7 @@ logger = get_logger(__name__)
 WINDOW_SECONDS = 60
 QUESTIONS = "questions"
 UPLOADS = "uploads"
+SAVES = "saves"  # counted apart from questions, same limit
 
 
 class CounterStore(Protocol):
@@ -90,6 +91,14 @@ async def limit_questions(
 ) -> None:
     """Dependency for the routes that call a model to answer a question."""
     await check_rate(store, settings, user_id, QUESTIONS)
+
+
+async def limit_saves(
+    user_id: UUID = Depends(auth.current_user_id), settings: Settings = Depends(get_settings),
+    store: CounterStore = Depends(get_counter_store),
+) -> None:
+    """Dependency for saving a research turn, which can call a model for the title."""
+    await check_rate(store, settings, user_id, SAVES)
 
 
 async def limit_uploads(

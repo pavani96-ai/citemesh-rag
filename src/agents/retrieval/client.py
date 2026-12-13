@@ -41,6 +41,8 @@ UPLOADS = TypeAdapter(list[models.UploadResult])
 INGESTED = TypeAdapter(list[models.IngestOut])
 INGEST_ONE = TypeAdapter(models.IngestOut)
 JOB = TypeAdapter(models.JobOut)
+SAVED_TURN = TypeAdapter(models.ResearchTurnOut)
+CONVERSATION = TypeAdapter(models.ConversationDetail)
 
 
 class RagClient:
@@ -181,6 +183,29 @@ class RagClient:
         path = f"/collections/{collection_id}/documents/{document_id}/reingest"
         data = await self._call("reingest", "POST", path, request_id, idempotent=False)
         return _validate(INGEST_ONE, data, "reingest")
+
+    async def save_research_turn(
+        self, collection_id: UUID, conversation_id: UUID, turn: models.ResearchTurnIn,
+        request_id: str,
+    ) -> str:
+        """Save one finished turn and return the conversation's title.
+
+        Retried on timeout: the RAG saves a turn ID once.
+        """
+        path = f"/collections/{collection_id}/conversations/{conversation_id}/research-turns"
+        body = turn.model_dump(mode="json")
+        data = await self._call(
+            "save_turn", "POST", path, request_id, idempotent=True, json=body
+        )
+        return _validate(SAVED_TURN, data, "save_turn").title
+
+    async def conversation(
+        self, collection_id: UUID, conversation_id: UUID, request_id: str
+    ) -> models.ConversationDetail:
+        """Return the caller's saved conversation (404 when it is not theirs or unknown)."""
+        path = f"/collections/{collection_id}/conversations/{conversation_id}"
+        data = await self._call("conversation", "GET", path, request_id, idempotent=True)
+        return _validate(CONVERSATION, data, "conversation")
 
     async def aclose(self) -> None:
         """Close the HTTP connection pool."""

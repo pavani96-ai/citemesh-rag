@@ -4,8 +4,7 @@
  * reused. Design: docs/design-research-ui.md.
  */
 
-import type { CitedPassage } from "./api";
-import { errorMessage } from "./api";
+import { type ChatMessage, type CitedPassage, errorMessage } from "./api";
 import { authedFetch, handleUnauthorized } from "./auth";
 import { type StreamEvent, parseFrames } from "./chat-stream";
 
@@ -82,6 +81,8 @@ export interface ResearchDone {
   suggested_papers?: SuggestedPaper[];
   /** Send this with the next question so the run keeps the conversation's history. */
   conversation_id?: string;
+  /** False when the turn could not be saved in the conversation history. */
+  saved?: boolean;
 }
 
 export interface ResearchHandlers {
@@ -340,8 +341,6 @@ export interface ResearchRun {
   elapsedMs: number | null;
 }
 
-/** sessionStorage key prefix of a collection's finished runs (owner, 2026-12-11). */
-export const RUNS_KEY_PREFIX = "knowledge-studio.mesh-runs.";
 /** sessionStorage key prefix of a collection's finished Unified ask runs (owner, 2026-12-11). */
 export const ASK_RUNS_KEY_PREFIX = "knowledge-studio.ask-runs.";
 /** A tab keeps this many of the latest finished runs; older ones drop off. */
@@ -353,55 +352,28 @@ export interface KeyedStorage extends ConversationStorage {
   key(index: number): string | null;
 }
 
-/** True when a parsed value has the fields of a finished run. */
-function isStoredRun(value: unknown): value is ResearchRun {
-  const run = value as Partial<ResearchRun> | null;
-  return (
-    typeof run === "object" &&
-    run !== null &&
-    typeof run.id === "number" &&
-    typeof run.question === "string" &&
-    Array.isArray(run.statuses) &&
-    typeof run.done === "object" &&
-    run.done !== null &&
-    typeof run.done.answer === "string" &&
-    Array.isArray(run.done.citations)
-  );
-}
-
-/** The collection's finished runs kept for this tab (oldest first); empty when none or unreadable. */
-export function loadRuns(
-  collectionId: string,
-  storage: ConversationStorage | null = browserStorage(),
-): ResearchRun[] {
-  try {
-    const parsed: unknown = JSON.parse(storage?.getItem(RUNS_KEY_PREFIX + collectionId) ?? "[]");
-    return Array.isArray(parsed) ? parsed.filter(isStoredRun) : [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Keep the collection's latest finished runs for this tab so the list and answers survive a
- * reload. A run still working is not kept. A full storage drops the oldest runs until it fits.
- */
-export function saveRuns(
-  collectionId: string,
-  runs: ResearchRun[],
-  storage: ConversationStorage | null = browserStorage(),
-): void {
-  const key = RUNS_KEY_PREFIX + collectionId;
-  let kept = runs.filter((run) => run.done !== null).slice(-MAX_STORED_RUNS);
-  while (kept.length > 0) {
-    try {
-      storage?.setItem(key, JSON.stringify(kept));
-      return;
-    } catch {
-      kept = kept.slice(1);
+/** The runs of a saved conversation, oldest first: each question with its saved answer. */
+export function runsFromMessages(messages: ChatMessage[]): ResearchRun[] {
+  const runs: ResearchRun[] = [];
+  let question = "";
+  for (const message of messages) {
+    if (message.role === "user") {
+      question = message.content;
+    } else if (question && message.research) {
+      const { statuses, elapsed_ms: elapsedMs, ...record } = message.research;
+      const startedAt = Date.parse(message.created_at);
+      runs.push({
+        id: runs.length + 1,
+        question,
+        statuses: statuses as ResearchStatus[],
+        done: { ...record, answer: message.content },
+        startedAt,
+        elapsedMs,
+      });
+      question = "";
     }
   }
-  storage?.removeItem(key);
+  return runs;
 }
 
 /** Forget every collection's conversation ID and kept runs (sign-out). */
@@ -410,7 +382,6 @@ export function forgetResearchSession(storage: KeyedStorage | null = browserStor
   for (let index = 0; storage && index < storage.length; index += 1) {
     const key = storage.key(index);
     if (
-      key?.startsWith(RUNS_KEY_PREFIX) ||
       key?.startsWith(ASK_RUNS_KEY_PREFIX) ||
       key?.startsWith(CONVERSATION_KEY_PREFIX)
     ) {

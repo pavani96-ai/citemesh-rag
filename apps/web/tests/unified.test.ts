@@ -78,12 +78,11 @@ test("each Ask run gets its own suggested-paper ticks", () => {
   assert.match(page, /<Answers\s+key=\{active\.id\}/);
 });
 
-test("clearing a research session asks first", () => {
+test("deleting a research conversation asks first, on the page", () => {
   const page = readFileSync(new URL("../app/research/page.tsx", import.meta.url), "utf8");
   // A browser can block window.confirm, which made the button do nothing; ask on the page.
   assert.doesNotMatch(page, /window\.confirm/);
-  assert.match(page, /if \(runs\.length > 0\) \{\s*setConfirmingClear\(true\);/);
-  assert.match(page, /onClick=\{clearSession\}[\s\S]*?>\s*Yes, clear\s*<\/button>/);
+  assert.match(page, /onClick=\{\(\) => setDeleting\(conversation\)\}/);
+  assert.match(page, /removeConversation\(deleting\.id\)[\s\S]*?>\s*Yes, delete\s*<\/button>/);
   assert.match(page, />\s*Keep\s*<\/button>/);
-  assert.match(page, /Clear session\s*<\/button>/);
 });

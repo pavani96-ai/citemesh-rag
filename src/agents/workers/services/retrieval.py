@@ -27,6 +27,8 @@ class RetrievalWorker:
             BoundSkill(contracts.LIST_PAPERS, self.list_papers),
             BoundSkill(contracts.WHO_AM_I, self.who_am_i),
             BoundSkill(contracts.GET_COLLECTION, self.get_collection),
+            BoundSkill(contracts.SAVE_TURN, self.save_turn),
+            BoundSkill(contracts.GET_CONVERSATION, self.get_conversation),
         ]
 
     async def search(self, task: contracts.SearchTask) -> contracts.SearchReport:
@@ -52,6 +54,22 @@ class RetrievalWorker:
         return contracts.CollectionReport(
             research=collection.research, can_edit=collection.can_edit
         )
+
+    async def save_turn(self, task: contracts.SaveTurnTask) -> contracts.SaveTurnReport:
+        """Save the finished turn and return the conversation's title."""
+        title = await self._rag.save_research_turn(
+            task.collection_id, task.conversation_id, task.turn, request_id()
+        )
+        return contracts.SaveTurnReport(title=title)
+
+    async def get_conversation(
+        self, task: contracts.ConversationTask
+    ) -> contracts.ConversationReport:
+        """Return the caller's saved conversation."""
+        conversation = await self._rag.conversation(
+            task.collection_id, task.conversation_id, request_id()
+        )
+        return contracts.ConversationReport(conversation=conversation)
 
     async def who_am_i(self, task: contracts.WhoTask) -> contracts.WhoReport:
         """Return the caller's verified user ID."""

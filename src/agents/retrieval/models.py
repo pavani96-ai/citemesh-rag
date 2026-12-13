@@ -130,3 +130,72 @@ class JobOut(RagModel):
     document_id: UUID
     status: Literal["queued", "running", "succeeded", "failed"]
     error_message: str | None = None
+
+
+class SavedCitation(RagModel):
+    """One source of a saved research answer, with its passage text."""
+
+    marker: int = Field(ge=1)
+    chunk_id: UUID
+    document_id: UUID
+    filename: str = Field(max_length=500)
+    page: int
+    text: str = Field(max_length=20000)
+
+
+class SavedStep(RagModel):
+    """One finished step of a saved research run."""
+
+    step: str = Field(max_length=40)
+    text: str = Field(max_length=500)
+    next: str = Field(max_length=40)
+    found: int | None = None
+    kept: int | None = None
+
+
+class SavedPaper(RagModel):
+    """One arXiv paper a saved run suggested."""
+
+    arxiv_id: str = Field(max_length=40)
+    title: str = Field(max_length=500)
+    url: str = Field(max_length=500, pattern=r"^https?://")
+
+
+class ResearchRecord(RagModel):
+    """What the research view shows for one saved answer, beside the answer text."""
+
+    citations: list[SavedCitation] = Field(default=[], max_length=100)
+    statuses: list[SavedStep] = Field(default=[], max_length=100)
+    suggested_papers: list[SavedPaper] = Field(default=[], max_length=50)
+    limited_by: str | None = Field(default=None, max_length=40)
+    trace_id: str = Field(default="", max_length=64)
+    elapsed_ms: int = Field(default=0, ge=0)
+
+
+class ResearchTurnIn(RagModel):
+    """One finished research turn to save (POST .../research-turns)."""
+
+    turn_id: UUID
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=40000)
+    run: ResearchRecord
+
+
+class ResearchTurnOut(RagModel):
+    """The conversation a research turn was saved in."""
+
+    title: str
+
+
+class MessageOut(RagModel):
+    """One saved message; only what the follow-up memory is rebuilt from."""
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ConversationDetail(RagModel):
+    """A saved conversation with its messages in order."""
+
+    id: UUID
+    messages: list[MessageOut]
