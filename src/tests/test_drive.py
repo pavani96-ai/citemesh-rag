@@ -2,13 +2,23 @@
 
 import asyncio
 from collections.abc import Callable
+from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
+from app.api import auth, upload_pipeline
+from app.api.main import app
+from app.api.routes import get_storage
 from app.config.settings import Settings
+from app.db.connection import get_db
 from app.rag.prompts import prompts
 from app.rag.providers import drive
+from app.rag.storage.document_storage import LocalStorage
+from app.schema import models
 
 pytestmark = pytest.mark.anyio
 
@@ -127,3 +137,93 @@ async def test_a_busy_drive_is_retried_then_reported(monkeypatch: pytest.MonkeyP
     with pytest.raises(drive.DriveError, match=prompts.DRIVE_UNAVAILABLE):
         await fetch(transport)
     assert len(seen) == SETTINGS.drive_max_attempts
+
+
+def picked(*names: str) -> models.DriveUpload:
+    """A request for one file ID per name."""
+    ids = [f"{name:0<12}" for name in names]
+    return models.DriveUpload(access_token="token-123456", file_ids=ids)
+
+
+def files_named(monkeypatch: pytest.MonkeyPatch, files: dict[str, object]) -> None:
+    """Make the Drive client return (name, bytes) or raise, by the start of the file ID."""
+
+    async def fetch_one(file_id: str, token: str, settings: Settings) -> tuple[str, bytes]:
+        """Answer from the table."""
+        assert token == "token-123456"
+        outcome = files[file_id.rstrip("0")]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(upload_pipeline, "fetch_drive_file", fetch_one)
+
+
+async def run(tmp_path: Path, body: models.DriveUpload, **changes: object) -> list:
+    """Import into a temporary store."""
+    settings = Settings(**changes)
+    return await upload_pipeline.process_drive(LocalStorage(tmp_path), uuid4(), body, settings)
+
+
+async def test_one_bad_file_fails_alone(monkeypatch, tmp_path: Path) -> None:
+    """A Drive refusal and a refused type fail by themselves; the rest are stored."""
+    files_named(monkeypatch, {
+        "a": ("a.pdf", PDF), "b": drive.DriveError(prompts.DRIVE_NOT_FOUND),
+        "c": ("c.exe", b"MZ"), "d": ("d.pdf", PDF),
+    })
+
+    results = await run(tmp_path, picked("a", "b", "c", "d"))
+
+    assert [r.status for r in results] == ["stored", "failed", "failed", "stored"]
+    assert results[1].error == prompts.DRIVE_NOT_FOUND and results[2].filename == "c.exe"
+
+
+async def test_batch_limits_hold(monkeypatch, tmp_path: Path) -> None:
+    """Too many files are refused whole; a file past the batch size fails alone."""
+    files_named(monkeypatch, {"a": ("a.pdf", PDF), "b": ("b.pdf", PDF)})
+    with pytest.raises(HTTPException) as error:
+        await run(tmp_path, picked("a", "b"), MAX_BATCH_FILES=1)
+    assert error.value.status_code == 413
+
+    results = await run(tmp_path, picked("a", "b"), MAX_BATCH_BYTES=len(PDF))
+
+    assert [r.status for r in results] == ["stored", "failed"]
+    assert "in total" in results[1].error
+
+
+async def test_a_refused_token_is_400_not_401(monkeypatch, tmp_path: Path) -> None:
+    """A 401 would sign the user out of the app, so Drive's refusal is a 400."""
+    files_named(monkeypatch, {"a": drive.DriveAuthError(prompts.DRIVE_SIGN_IN_AGAIN)})
+
+    with pytest.raises(HTTPException) as error:
+        await run(tmp_path, picked("a"))
+
+    assert error.value.status_code == 400
+    assert error.value.detail == prompts.DRIVE_SIGN_IN_AGAIN
+
+
+def test_the_route_needs_edit_access_and_a_plain_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader is refused before Drive is called, and an ID cannot be a path."""
+    files_named(monkeypatch, {"a": ("a.pdf", PDF)})
+    role = {"value": "owner"}
+
+    async def membership(conn: object, collection_id: object, user_id: object) -> tuple:
+        """The caller's role in the collection."""
+        return str(uuid4()), role["value"]
+
+    monkeypatch.setattr(auth, "collection_membership", membership)
+    app.dependency_overrides[get_db] = lambda: None
+    app.dependency_overrides[get_storage] = lambda: LocalStorage(tmp_path)
+    try:
+        client, url = TestClient(app), f"/collections/{uuid4()}/uploads/drive"
+        body = {"access_token": "token-123456", "file_ids": ["a00000000000", "a00000000000"]}
+        stored = client.post(url, json=body)
+        path = client.post(url, json={**body, "file_ids": ["../secret-file"]})
+        role["value"] = "reader"
+        reader = client.post(url, json=body)
+    finally:
+        app.dependency_overrides.clear()
+    assert [r["status"] for r in stored.json()] == ["stored"]
+    assert path.status_code == 422 and reader.status_code == 403

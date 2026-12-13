@@ -3,11 +3,22 @@
 """Pydantic models for HTTP requests and responses, and provider response payloads."""
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from typesafe_sdk import ChoiceAnswer, SystemOneResponse
+
+from app.rag.prompts.patterns import DRIVE_FILE_ID_PATTERN
 
 ResponseFormat = Literal["auto", "prose", "bullets"]
 ResponseLength = Literal["brief", "standard", "detailed"]
@@ -82,6 +93,24 @@ class DriveFile(BaseModel):
 
     name: str = Field(min_length=1)
     mime_type: str = Field(validation_alias="mimeType")
+
+
+class DriveUpload(BaseModel):
+    """Files picked in Google Drive, with the access token that may read them.
+
+    The token is a SecretStr so it is never written by a log or a repr.
+    """
+
+    access_token: SecretStr = Field(min_length=10, max_length=4096)
+    file_ids: list[Annotated[str, StringConstraints(pattern=DRIVE_FILE_ID_PATTERN)]] = Field(
+        min_length=1, max_length=1000
+    )
+
+    @field_validator("file_ids")
+    @classmethod
+    def each_file_once(cls, value: list[str]) -> list[str]:
+        """Drop repeats, keeping the order picked."""
+        return list(dict.fromkeys(value))
 
 
 class UploadResult(BaseModel):

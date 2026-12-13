@@ -14,9 +14,11 @@ from app.db.database import AsyncDb
 from app.db.jobs import RetryCandidate, find_retry_candidate
 from app.exception_handling.exceptions import OriginalNotStoredError
 from app.rag.prompts import prompts
+from app.rag.providers.drive import DriveAuthError, DriveError, fetch_drive_file
 from app.rag.providers.web_fetch import LinkError, fetch_link
 from app.rag.storage import document_storage
 from app.rag.storage.chunk_store import get_async_chunk_store
+from app.schema import models
 from app.schema.models import IngestItem, IngestOut, UploadResult
 from app.workers.ingest import QueueResult, queue_document, requeue_document
 
@@ -46,6 +48,43 @@ async def process_link(
     if problem:
         return UploadResult(filename=filename, status="failed", error=problem)
     return await document_storage.store_original(storage, collection_id, filename, data)
+
+
+async def process_drive(
+    storage: document_storage.ObjectStorage, collection_id: UUID, body: models.DriveUpload,
+    settings: Settings
+) -> list[UploadResult]:
+    """Download the picked Drive files one after another and store each like an upload.
+
+    One file that cannot be imported fails alone; a refused token fails the request with 400
+    (not 401, which would sign the user out of the app).
+    """
+    if len(body.file_ids) > settings.max_batch_files:
+        detail = prompts.DRIVE_TOO_MANY.format(limit=settings.max_batch_files)
+        raise HTTPException(status_code=413, detail=detail)
+    token = body.access_token.get_secret_value()
+    results: list[UploadResult] = []
+    stored_bytes = 0
+    for number, file_id in enumerate(body.file_ids, start=1):
+        try:
+            filename, data = await fetch_drive_file(file_id, token, settings)
+        except DriveAuthError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except DriveError as error:
+            label = f"Drive file {number}"
+            results.append(UploadResult(filename=label, status="failed", error=str(error)))
+            continue
+        problem = document_storage.validate_upload(filename, data, settings)
+        if not problem and stored_bytes + len(data) > settings.max_batch_bytes:
+            problem = batch_too_big(settings)
+        if problem:
+            results.append(UploadResult(filename=filename, status="failed", error=problem))
+            continue
+        stored_bytes += len(data)
+        results.append(
+            await document_storage.store_original(storage, collection_id, filename, data)
+        )
+    return results
 
 
 def check_batch_size(files: list[UploadFile], settings: Settings) -> None:

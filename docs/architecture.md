@@ -331,6 +331,7 @@ QueryMesh is an arXiv research assistant built from cooperating agents. It start
 | Routed, cited answer | `POST /collections/{id}/ask` → `Answer` (includes `route`, `blocked` for a refused injection) |
 | Papers in the corpus | `GET /collections/{id}/documents` |
 | Upload and index a PDF | `POST /collections/{id}/uploads`, then `POST /collections/{id}/documents/ingest` (202 with job IDs) |
+| Import from Google Drive (web only) | `POST /collections/{id}/uploads/drive` `{access_token, file_ids}` → `list[UploadResult]`, then ingest as above. Edit role; the token is used for that request only, never stored or logged; a refused token is 400 |
 | Job status | `GET /collections/{id}/jobs/{job_id}` |
 | Re-index with current models | `POST /collections/{id}/documents/{document_id}/reingest` |
 | New paper version | Ingest the new PDF, then delete the old document: `DELETE /collections/{id}/documents/{document_id}` is **not built**; until then the old registry row is marked `superseded` |

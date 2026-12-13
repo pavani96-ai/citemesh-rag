@@ -497,6 +497,7 @@ DRIVE_NOT_FOUND = "This file was not found in Drive, or access to it was not giv
 DRIVE_UNSUPPORTED = "This kind of Drive item cannot be imported."
 DRIVE_TOO_BIG_TO_EXPORT = "This Google file is over Drive's 10 MB export limit."
 DRIVE_TOO_LARGE = "The file is larger than the {limit_mb} MB limit."
+DRIVE_TOO_MANY = "Choose at most {limit} files at a time."
 DRIVE_UNAVAILABLE = "Google Drive did not answer. Try again shortly."
 UPLOAD_BATCH_TOO_BIG = (
     "Upload batch is over {limit_mb} MB in total. Send fewer or smaller files."

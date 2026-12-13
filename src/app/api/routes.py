@@ -186,6 +186,20 @@ async def upload_link(
 
 
 @router.post(
+    "/collections/{collection_id}/uploads/drive", response_model=list[models.UploadResult],
+    dependencies=[Depends(rate_limit.limit_uploads)],
+)
+async def upload_drive(
+    collection_id: UUID, body: models.DriveUpload, db: AsyncDb = DB,
+    storage: ObjectStorage = Depends(get_storage), settings: Settings = Depends(get_settings),
+    user_id: UUID = Depends(auth.current_user_id),
+) -> list[models.UploadResult]:
+    """Download files picked in Google Drive and store them like uploads. Nothing is indexed."""
+    await auth.authorize_collection(db, collection_id, user_id, write=True)
+    return await upload_pipeline.process_drive(storage, collection_id, body, settings)
+
+
+@router.post(
     "/collections/{collection_id}/documents/ingest", status_code=status.HTTP_202_ACCEPTED,
     response_model=list[models.IngestOut], dependencies=[Depends(rate_limit.limit_uploads)],
 )
