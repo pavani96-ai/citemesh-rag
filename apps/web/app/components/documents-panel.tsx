@@ -45,14 +45,17 @@ export function DocumentsPanel({
 }) {
   const [documents, setDocuments] = useState<DocumentView[]>([]);
   const [message, setMessage] = useState<string | null>(null);
+  // Kept apart from `message`: a list that reloads must not wipe an action's error.
+  const [listError, setListError] = useState<string | null>(null);
 
   /** Reload the list; a failed read shows a message instead of breaking the page. */
   async function refresh(): Promise<void> {
     try {
       setDocuments(await listDocuments(base, collectionId));
-      setMessage(null);
+      setListError(null);
     } catch (caught) {
-      setMessage(caught instanceof Error ? caught.message : "Documents could not load.");
+      setListError(caught instanceof Error ? caught.message : "Documents could not load.");
+      setDocuments((previous) => [...previous]); // a new list, so the poll below runs again
     }
   }
 
@@ -72,23 +75,25 @@ export function DocumentsPanel({
 
   const [embedding, setEmbedding] = useState<EmbeddingProfileView | null>(null);
 
-  /** Read the embedding model; while a change runs, read it again every few seconds. */
+  /** Read the embedding model. */
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function load(): Promise<void> {
-      try {
-        const view = await getEmbeddingProfile(base, collectionId);
-        setEmbedding(view);
-        if (view.status === "running") {
-          timer = setTimeout(() => void load(), 3000);
-        }
-      } catch {
-        setEmbedding(null);
-      }
-    }
-    void load();
-    return () => clearTimeout(timer);
+    getEmbeddingProfile(base, collectionId)
+      .then(setEmbedding)
+      .catch(() => setEmbedding(null));
   }, [base, collectionId]);
+
+  /** While a change runs, including one just started here, read it again every few seconds. */
+  useEffect(() => {
+    if (embedding?.status !== "running") {
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      getEmbeddingProfile(base, collectionId)
+        .then(setEmbedding)
+        .catch(() => setEmbedding({ ...embedding })); // a failed read is tried again
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [base, collectionId, embedding]);
 
   /** Ask, then start the rebuild with the chosen model. */
   async function changeModel(profile: string): Promise<void> {
@@ -97,6 +102,7 @@ export function DocumentsPanel({
     }
     try {
       setEmbedding(await changeEmbeddingProfile(base, collectionId, profile));
+      setMessage(null);
     } catch (caught) {
       setMessage(caught instanceof Error ? caught.message : "The model could not be changed.");
     }
@@ -190,6 +196,7 @@ export function DocumentsPanel({
           {notice}
         </p>
       ) : null}
+      {listError ? <p role="alert">{listError}</p> : null}
       {message ? <p role="alert">{message}</p> : null}
       <ul className="document-list" aria-label="Documents">
         {documents.map((item) => (

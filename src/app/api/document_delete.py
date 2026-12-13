@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from app.config.settings import Settings
 from app.db import document_removal
 from app.db.database import AsyncDb
-from app.db.jobs import find_retry_candidate
+from app.db.jobs import fail_abandoned, find_retry_candidate
 from app.exception_handling.exceptions import StorageError
 from app.observability.logs import get_logger
 from app.rag.storage.chunk_store import get_async_chunk_store
@@ -28,6 +28,7 @@ async def delete_document(
     document_id: UUID,
 ) -> None:
     """Delete the document everywhere. 404 when it is not in the collection, 409 when busy."""
+    await fail_abandoned(db, collection_id)
     candidate = await find_retry_candidate(db, collection_id, document_id)
     if candidate is None:
         raise HTTPException(status_code=404, detail="Unknown document.")

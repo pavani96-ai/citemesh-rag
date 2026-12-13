@@ -23,6 +23,7 @@ import {
   runsFromMessages,
   meshChip,
   saveConversation,
+  streamResearch,
   suggestions,
   timelineLines,
 } from "../lib/research-stream";
@@ -286,4 +287,22 @@ test("the answer does not repeat the papers that are listed to tick", () => {
   assert.equal(answerText(done), answer);
   const bullets = "Two parts:\n- one [1]\n- two [2]";
   assert.equal(answerText({ ...done, answer: bullets, suggested_papers: [paper] }), bullets);
+});
+
+test("a research stream that ends without an answer is an error", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response('event: status\ndata: {"node":"retrieve"}\n\n', { status: 200 });
+  try {
+    await assert.rejects(
+      streamResearch(
+        "http://gateway",
+        { query: "q", collection_id: "c" },
+        { onStatus: () => undefined, onDone: () => undefined },
+      ),
+      /stopped before it finished/,
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
 });

@@ -7,6 +7,7 @@ from app.db.database import AsyncDb, Db
 from app.schema.models import IngestItem
 
 GENERIC_FAILURE = "Indexing failed. An operator can find details in the worker logs."
+ABANDONED = "Indexing stopped unexpectedly. Index the document again."
 # Document status for each job status.
 DOCUMENT_STATUS = {"running": "processing", "succeeded": "ready", "failed": "failed"}
 
@@ -58,6 +59,27 @@ async def job_status(db: AsyncDb, collection_id: UUID, job_id: UUID) -> dict | N
         WHERE id = %s AND collection_id = %s
         """,
         (job_id, collection_id),
+    )
+
+
+async def fail_abandoned(db: AsyncDb, collection_id: UUID) -> None:
+    """Mark as failed the documents still "processing" that no worker is working on.
+
+    The worker holds the document's advisory lock while it indexes, so a free lock means the
+    worker died. A failed document can be deleted or indexed again.
+    """
+    await db.execute(
+        """
+        WITH dead AS (
+            UPDATE documents SET status = 'failed', error_message = %s, updated_at = now()
+            WHERE collection_id = %s AND status = 'processing'
+              AND pg_try_advisory_xact_lock(hashtextextended(id::text, 0))
+            RETURNING id
+        )
+        UPDATE jobs SET status = 'failed', error_message = %s, updated_at = now()
+        WHERE document_id IN (SELECT id FROM dead) AND status = 'running'
+        """,
+        (ABANDONED, collection_id, ABANDONED),
     )
 
 

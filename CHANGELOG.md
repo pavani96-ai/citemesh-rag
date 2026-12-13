@@ -27,17 +27,17 @@ Read at the start of every session. One line per decision. Full details, measure
 ### Added 2026-12-13
 - **Saved QueryMesh conversations:** listed like Chat's, with the step trail, sources, and suggested papers (chat tables, `kind`, migration 0024, saved through the API). Small-model titles for Chat and QueryMesh.
 - **Checked in the running app:** a QueryMesh conversation saved, reopened, and took a follow-up. Delete and the new Chat titles were not tried in the browser.
+- **Review fixes:** the documents panel keeps action errors and follows a model change; a research stream that stops early is an error; a dead worker's document becomes `failed`; multistep searches are not narrowed to one document; list prices are built in, so costs and the cost cap work.
 - **Billing:** the closed Google Cloud billing account was reopened by adding a card; Vertex works again.
 
 ## Next
 
-1. A full code review.
-2. Rest of the agent eval (about 61 questions, manual, about ₹100), then custom RAG `/chat`.
-3. After the evals: images and figures in answers; restore the sign-in requirement, cache TTL, and graph build timeout; run the v4 eval against the table-friendly answer format before merging.
+1. Rest of the agent eval (about 61 questions, manual, about ₹100), then custom RAG `/chat`.
+2. After the evals: images and figures in answers; restore the sign-in requirement, cache TTL, and graph build timeout; run the v4 eval against the table-friendly answer format before merging.
 
 ## Open items
 
-- Model calls log `cost_usd` 0.0 (seen 2026-12-13): no prices reach the containers, so the per-question cost cap cannot stop anything.
+- From the 2026-12-13 code review, both only with non-default settings: flagged chunks reach the model through neighbours and summaries (`GUARDRAILS_DOC_ACTION=exclude`); deleting a document during its graph build may leave text in Neo4j (`GRAPH_ENABLED=true`). Smaller: an unused embedding call after a model change, two error messages outside `prompts.py`, a `to_thread` token refresh.
 - Not built: cloud deployment (Terraform, GKE, CI), leases and reconciler, Redis turn cache. `CLAUDE.md` lists `infra/terraform/`, which does not exist.
 - Not measured: the multihop passage check, the routing eval, graph on vs off, the Gemini client reuse; clean-eval fixes of 2026-12-07 not rerun on their rows.
 - Graph multihop p50 16-22 s against a 9.3 s budget.

@@ -413,6 +413,11 @@ export async function streamResearch(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let answered = false;
+  const take = (event: StreamEvent): void => {
+    dispatchResearchEvent(event, handlers);
+    answered ||= event.event === "answer" || event.event === "done";
+  };
   for (;;) {
     const { done, value } = await reader.read();
     if (done) {
@@ -421,7 +426,10 @@ export async function streamResearch(
     buffer += decoder.decode(value, { stream: true });
     const parsed = parseFrames(buffer);
     buffer = parsed.rest;
-    parsed.events.forEach((event) => dispatchResearchEvent(event, handlers));
+    parsed.events.forEach(take);
   }
-  parseFrames(`${buffer}\n\n`).events.forEach((event) => dispatchResearchEvent(event, handlers));
+  parseFrames(`${buffer}\n\n`).events.forEach(take);
+  if (!answered) {
+    throw new Error("The research run stopped before it finished. Please ask again.");
+  }
 }

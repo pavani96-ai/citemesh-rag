@@ -15,6 +15,7 @@ from app.config.settings import Settings
 from app.db import document_removal
 from app.db.collections import expired_collection_ids, list_documents
 from app.db.database import AsyncDb, connect_async_db
+from app.db.jobs import fail_abandoned
 from app.observability.logs import get_logger
 from app.rag.storage.chunk_store import close_async_chunk_stores, get_async_chunk_store
 from app.rag.storage.document_storage import ObjectStorage, build_storage
@@ -26,6 +27,7 @@ async def delete_collection(
     db: AsyncDb, storage: ObjectStorage, settings: Settings, collection_id: UUID
 ) -> None:
     """Delete the collection everywhere. 409 when any of its documents is being indexed."""
+    await fail_abandoned(db, collection_id)
     documents = await list_documents(db, collection_id)
     if any(item.status in document_delete.BUSY_STATUSES for item in documents):
         raise HTTPException(

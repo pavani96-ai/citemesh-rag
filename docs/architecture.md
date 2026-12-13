@@ -60,7 +60,7 @@ The API lives in `src/app/`. Each folder owns one concern:
 
 A new upload starts indexing as part of the same user action. After the original is durably stored and the upload is finalized, the browser automatically calls the ingest endpoint. FastAPI records the document with its pinned source and queues a job. The worker extracts text, chunks it, generates embeddings, and stores the vectors in the index. FastAPI validates file type, size, and malware status before the upload is finalized. The browser shows per-file job progress. A file whose original could not be stored is reported as failed before any indexing job is queued. Before queuing, FastAPI looks for an unfailed document in the same collection with the same SHA-256. If one exists, it returns that document and job with status `duplicate` and queues nothing, so repeated uploads never add duplicate chunks. Failed documents do not match, so a retry indexes again.
 
-Document status moves through `queued`, `processing`, then `ready` or `failed`. Only `ready` documents are searchable. A failed job records a safe error for the file registry.
+Document status moves through `queued`, `processing`, then `ready` or `failed`. Only `ready` documents are searchable. A failed job records a safe error for the file registry. The worker holds the document's advisory lock while it indexes, so a `processing` document whose lock is free lost its worker: listing documents or deleting one (or the collection) marks it `failed` (`jobs.fail_abandoned`, 2026-12-13).
 
 Reingestion is a separate action for an existing document, such as after a transcript correction or a change to chunking settings. It reads the recorded original from storage and reuses processing results that are still valid.
 

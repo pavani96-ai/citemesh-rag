@@ -45,7 +45,7 @@ from opentelemetry.sdk.metrics.export import MetricReader, PeriodicExportingMetr
 from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
 from opentelemetry.sdk.resources import Resource
 
-from app.config.settings import Settings, get_settings
+from app.config.settings import DEFAULT_LLM_PRICES_PER_MTOK, Settings, get_settings
 from app.db.database import connect_db
 from app.observability.logs import get_logger
 
@@ -579,18 +579,19 @@ def current_stage() -> str:
 
 
 def model_prices(settings: Settings, model: str) -> tuple[float, float]:
-    """Return (input, output) USD per million tokens for a model; 0, 0 when none is set.
+    """Return (input, output) USD per million tokens for a model; 0, 0 when none is known.
 
-    LLM_PRICES_PER_MTOK holds prices per model. The GEMINI_*_PRICE_PER_MTOK pair is the
-    fallback for GEMINI_MODEL, as before.
+    LLM_PRICES_PER_MTOK comes first, then the GEMINI_*_PRICE_PER_MTOK pair for GEMINI_MODEL
+    when it is set, then the list prices.
     """
     name = model.removeprefix(MODEL_PREFIX)
     prices = settings.llm_prices_per_mtok.get(name)
     if prices is not None:
         return prices[0], prices[1]
-    if name == settings.gemini_model:
-        return settings.gemini_input_price_per_mtok, settings.gemini_output_price_per_mtok
-    return 0.0, 0.0
+    pair = (settings.gemini_input_price_per_mtok, settings.gemini_output_price_per_mtok)
+    if name == settings.gemini_model and any(pair):
+        return pair
+    return DEFAULT_LLM_PRICES_PER_MTOK.get(name, (0.0, 0.0))
 
 
 def _call_cost(

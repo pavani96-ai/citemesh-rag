@@ -17,6 +17,14 @@ ThinkingLevel = Literal["minimal", "low", "medium", "high"]
 ArxivCategory = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z-]*(\.[A-Za-z-]+)?$")]
 
 
+# List prices in USD per million tokens (input, output), checked 2026-12-13 on third-party price
+# lists. LLM_PRICES_PER_MTOK overrides them.
+DEFAULT_LLM_PRICES_PER_MTOK = {
+    "gemini-3.5-flash": (1.50, 9.00),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "jev-1.14.0": (0.042, 0.0),
+}
+
 class Settings(BaseSettings):
     """Configuration shared by the API and the Celery worker."""
 
@@ -313,14 +321,14 @@ class Settings(BaseSettings):
     generation_retry_max_s: float = Field(
         8.0, gt=0, le=60, validation_alias="GENERATION_RETRY_MAX_S"
     )
-    # USD per million tokens for the answer model. Left at 0, tokens are counted but not priced.
+    # USD per million tokens for the answer model. Left at 0, the built-in list price applies.
     gemini_input_price_per_mtok: float = Field(0.0, validation_alias="GEMINI_INPUT_PRICE_PER_MTOK")
     gemini_output_price_per_mtok: float = Field(
         0.0, validation_alias="GEMINI_OUTPUT_PRICE_PER_MTOK"
     )
     # USD per million tokens per model, as JSON: {"model": [input, output]}. Covers every model
-    # call (router, rewrite, planner, SQL, answers). A model missing here costs 0, except
-    # GEMINI_MODEL, which falls back to the GEMINI_*_PRICE_PER_MTOK pair.
+    # call (router, rewrite, planner, SQL, answers). A model missing here uses the
+    # GEMINI_*_PRICE_PER_MTOK pair (GEMINI_MODEL only), then DEFAULT_LLM_PRICES_PER_MTOK.
     llm_prices_per_mtok: dict[str, tuple[float, float]] = Field(
         default_factory=dict, validation_alias="LLM_PRICES_PER_MTOK"
     )

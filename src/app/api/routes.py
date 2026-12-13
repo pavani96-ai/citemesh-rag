@@ -30,7 +30,7 @@ from app.db import conversations
 from app.db.collections import insert_collection, list_collections, list_documents
 from app.db.connection import DB
 from app.db.database import AsyncDb, connect_async_db
-from app.db.jobs import job_status
+from app.db.jobs import fail_abandoned, job_status
 from app.exception_handling.exceptions import StorageError
 from app.guardrails.rails import answer_refused
 from app.guardrails.refusals import ANSWER_REFUSAL, answer_outcome
@@ -254,6 +254,7 @@ async def get_documents(
 ) -> list[models.DocumentOut]:
     """List the collection's documents with their indexing status, for the documents panel."""
     await auth.authorize_collection(db, collection_id, user_id)
+    await fail_abandoned(db, collection_id)  # so a dead worker's document can be acted on
     return await list_documents(db, collection_id)
 
 
