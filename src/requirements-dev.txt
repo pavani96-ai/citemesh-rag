@@ -1,5 +1,5 @@
 -r requirements.txt
 -r requirements-mcp.txt
 -r requirements-agents.txt
-pytest==8.3.4
+pytest==9.2.0
 ruff==0.8.4

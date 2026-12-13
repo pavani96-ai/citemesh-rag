@@ -11,8 +11,10 @@ from fastapi.testclient import TestClient
 from app.api import auth
 from app.api.google_identity import verify_google_token
 from app.api.main import app
-from app.api.routes import get_db, get_storage
+from app.api.routes import get_storage
 from app.config.settings import Settings
+from app.db import collections as collection_db
+from app.db.connection import get_db
 from app.rag.storage.document_storage import LocalStorage
 
 pytestmark = pytest.mark.anyio
@@ -45,6 +47,16 @@ async def test_reader_is_refused_write_access(monkeypatch) -> None:  # type: ign
     with pytest.raises(HTTPException) as caught:
         await auth.authorize_collection(None, uuid4(), uuid4(), write=True)  # type: ignore[arg-type]
     assert caught.value.status_code == 403
+
+
+def test_collection_says_whether_the_caller_may_edit_it(client: TestClient, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """An editor's collection comes back with can_edit, a reader's without."""
+    row = {"id": str(uuid4()), "workspace_id": str(uuid4()), "title": "T", "research": True}
+    monkeypatch.setattr(collection_db, "get_collection", aresult(lambda db, cid: dict(row)))
+    for role, can_edit in (("editor", True), ("reader", False)):
+        found = aresult(lambda conn, cid, uid, role=role: (row["workspace_id"], role))
+        monkeypatch.setattr(auth, "collection_membership", found)
+        assert client.get(f"/collections/{row['id']}").json()["can_edit"] is can_edit, role
 
 
 def test_outsider_search_is_404(client: TestClient, monkeypatch) -> None:  # type: ignore[no-untyped-def]

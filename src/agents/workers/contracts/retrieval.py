@@ -65,9 +65,10 @@ class CollectionTask(Task):
 
 
 class CollectionReport(Report):
-    """Whether QueryMesh may answer over the collection and add arXiv papers to it."""
+    """Whether QueryMesh may answer over the collection, and whether the caller may add to it."""
 
     research: bool = False
+    can_edit: bool = False
 
 
 SEARCH = SkillSpec(

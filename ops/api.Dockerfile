@@ -9,6 +9,8 @@ WORKDIR /app
 # Package index for the installs below (build arg). PyPI is the default; pass
 # `make check PIP_INDEX_URL=<mirror>` when PyPI is slow.
 ARG PIP_INDEX_URL=https://pypi.org/simple
+# The base image's pip has known flaws.
+RUN pip install pip==26.3.1
 COPY requirements.txt requirements-guardrails.txt ./
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -r requirements.txt
@@ -54,6 +56,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 ARG PIP_INDEX_URL=https://pypi.org/simple
 WORKDIR /app
+RUN pip install pip==26.3.1
 COPY requirements-mcp.txt ./
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -r requirements-mcp.txt

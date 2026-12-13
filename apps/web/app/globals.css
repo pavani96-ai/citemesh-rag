@@ -483,6 +483,13 @@ textarea {
   width: 100%;
 }
 
+.clear-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+}
+
 .sidebar-heading {
   font-family: var(--font-ui-stack);
   font-size: 0.9rem;
@@ -1185,6 +1192,22 @@ details.run > summary.run-head::-webkit-details-marker {
   text-align: left;
 }
 
+.suggested-papers {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.suggested-papers ul {
+  margin: 0.25rem 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.suggested-papers li {
+  margin-top: 0.25rem;
+}
+
 .session-note {
   margin: 0;
   font-size: 0.8rem;
@@ -1247,6 +1270,23 @@ details.run > summary.run-head::-webkit-details-marker {
 
 .studio-item:hover {
   background: var(--side-hover);
+}
+
+.studio-notice {
+  margin: 0 0 0.4rem;
+  padding: 0 0.6rem;
+  font-size: 0.85rem;
+  color: var(--side-muted);
+}
+
+.studio-notice button {
+  padding: 0;
+  font: inherit;
+  color: var(--side-ink);
+  text-decoration: underline;
+  background: none;
+  border: 0;
+  cursor: pointer;
 }
 
 .studio-item[aria-current="page"] {
@@ -1570,4 +1610,31 @@ ul.ask-chips[aria-label="Earlier questions"] {
   margin-right: 0.5rem;
   font-weight: 400;
   color: var(--muted, #667085);
+}
+
+/* A table in an answer or a cited passage; a wide one scrolls inside its own box. */
+.answer-table {
+  overflow-x: auto;
+  margin: 0 0 0.9rem;
+  white-space: normal;
+}
+
+.answer-table table {
+  border-collapse: collapse;
+  font-family: var(--font-ui-stack);
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.answer-table th,
+.answer-table td {
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+.answer-table th {
+  background: var(--accent-soft);
 }

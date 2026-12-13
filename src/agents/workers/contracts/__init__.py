@@ -45,14 +45,11 @@ from agents.workers.contracts.grader import (
 from agents.workers.contracts.ingestion import (
     INGEST_PAPER,
     INGEST_STATUS,
-    QUEUE_PAPERS,
     RECONCILE_PAPERS,
     IngestPaperReport,
     IngestPaperTask,
     IngestStatusReport,
     IngestStatusTask,
-    QueueReport,
-    QueueTask,
     ReconcileReport,
     ReconcileTask,
 )
@@ -84,21 +81,21 @@ from agents.workers.contracts.synthesizer import (
 
 SKILLS: tuple[SkillSpec, ...] = (
     SEARCH, ASK, LIST_PAPERS, GRADE, REWRITE, CLASSIFY, CONDENSE, SUMMARIZE, WRITE,
-    CHECK_CITATIONS, FIND_PAPERS, SEARCH_ARXIV, GET_PAPER, QUEUE_PAPERS, INGEST_PAPER,
+    CHECK_CITATIONS, FIND_PAPERS, SEARCH_ARXIV, GET_PAPER, INGEST_PAPER,
     INGEST_STATUS, RECONCILE_PAPERS, WHO_AM_I, GET_COLLECTION,
 )
 
 __all__ = [
     "ASK", "CHECK_CITATIONS", "CLASSIFY", "CONDENSE", "FIND_PAPERS", "GET_COLLECTION", "GET_PAPER",
     "GRADE",
-    "INGEST_PAPER", "INGEST_STATUS", "LIST_PAPERS", "QUEUE_PAPERS", "RECONCILE_PAPERS", "REWRITE",
+    "INGEST_PAPER", "INGEST_STATUS", "LIST_PAPERS", "RECONCILE_PAPERS", "REWRITE",
     "SEARCH",
     "SEARCH_ARXIV", "SKILLS", "SUMMARIZE", "WHO_AM_I", "WRITE", "AskReport", "AskTask", "Budget",
     "CheckReport", "CheckTask", "ClassifyReport", "ClassifyTask", "CollectionReport",
     "CollectionTask", "CondenseReport",
     "CondenseTask", "Contract", "FindReport", "FindTask", "GetPaperReport", "GetPaperTask",
     "GradeReport", "GradeTask", "IngestPaperReport", "IngestPaperTask", "IngestStatusReport",
-    "IngestStatusTask", "ListReport", "ListTask", "QueueReport", "QueueTask", "ReconcileReport",
+    "IngestStatusTask", "ListReport", "ListTask", "ReconcileReport",
     "ReconcileTask", "Report",
     "RewriteReport", "RewriteTask", "SearchArxivReport", "SearchArxivTask", "SearchReport",
     "SearchTask", "SkillSpec", "SummarizeReport", "SummarizeTask", "Task", "WhoReport",

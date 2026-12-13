@@ -1,15 +1,23 @@
 """Queue side of ingestion: record a stored original as a job and hand it to the Celery worker."""
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 from uuid import UUID
 
+from kombu.exceptions import OperationalError
 from psycopg import errors
 
 from app.db import jobs
 from app.db.database import AsyncDb
+from app.observability import get_logger
 from app.rag.storage.document_storage import ObjectStorage, require_original
 from app.schema.models import IngestItem
 from app.workers.tasks import index_document_task
+
+logger = get_logger(__name__)
+# Set once a send fails, for the rest of that request: a hung Redis then costs one timeout, not
+# one per file.
+_queue_down: ContextVar[bool] = ContextVar("queue_down", default=False)
 
 
 @dataclass(frozen=True)
@@ -45,8 +53,9 @@ async def queue_document(
         if winner is None:
             raise
         return _duplicate(winner)
-    _send_job(job_id, document_id, collection_id, workspace_id, item.filename, storage_key)
-    await jobs.mark_published(db, job_id)
+    await _publish(
+        db, job_id, document_id, collection_id, workspace_id, item.filename, storage_key
+    )
     return QueueResult(document_id, job_id, item.filename, "queued")
 
 
@@ -57,17 +66,33 @@ async def requeue_document(
     job_id = await jobs.reset_for_retry(db, collection_id, candidate)
     if job_id is None:
         return None
-    _send_job(
-        job_id, candidate.document_id, collection_id, candidate.workspace_id, candidate.filename,
-        candidate.storage_key,
+    await _publish(
+        db, job_id, candidate.document_id, collection_id, candidate.workspace_id,
+        candidate.filename, candidate.storage_key,
     )
-    await jobs.mark_published(db, job_id)
     return QueueResult(candidate.document_id, job_id, candidate.filename, "queued")
 
 
 def _duplicate(existing: jobs.ExistingDocument) -> QueueResult:
     """Describe an existing document as a duplicate. Its IDs and original name are reused."""
     return QueueResult(existing.document_id, existing.job_id, existing.filename, "duplicate")
+
+
+async def _publish(
+    db: AsyncDb, job_id: str, document_id: str, collection_id: UUID, workspace_id: str,
+    filename: str, storage_key: str,
+) -> None:
+    """Send the job and mark it sent. When the queue is down it stays unmarked in the outbox,
+    and the worker sends it later (publish_outbox_task)."""
+    if _queue_down.get():
+        return
+    try:
+        _send_job(job_id, document_id, collection_id, workspace_id, filename, storage_key)
+    except OperationalError:
+        _queue_down.set(True)
+        logger.warning("queue_unavailable", job_id=job_id, document_id=document_id)
+        return
+    await jobs.mark_published(db, job_id)
 
 
 def _send_job(

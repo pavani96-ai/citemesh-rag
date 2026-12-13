@@ -86,3 +86,35 @@ def test_refusal_names_the_allowed_tables() -> None:
     """The refusal tells the model which tables it may use, so the retry can fix it."""
     with pytest.raises(UnsafeQueryError, match="Use only: items, t"):
         guard("SELECT * FROM orders", TABLES, PARAMS)
+
+
+def test_a_with_name_does_not_unlock_a_real_table_of_that_name() -> None:
+    """A WITH name counts only where PostgreSQL would read it, spelled as PostgreSQL reads it."""
+    for text in (
+        "WITH pg_roles AS (SELECT * FROM pg_roles) SELECT rolname FROM pg_roles",
+        "SELECT (WITH pg_roles AS (SELECT 1) SELECT 1) FROM t, pg_roles",
+        'WITH "PG_ROLES" AS (SELECT 1) SELECT * FROM pg_roles',
+        "WITH a AS (SELECT * FROM b), b AS (SELECT 1) SELECT * FROM a",
+    ):
+        with pytest.raises(UnsafeQueryError, match="Unknown table"):
+            guard(text, TABLES, PARAMS)
+
+
+def test_a_with_query_can_read_the_ones_before_it() -> None:
+    """Chained, nested, and recursive WITH queries over the listed tables still run."""
+    for text in (
+        "WITH a AS (SELECT * FROM t), b AS (SELECT * FROM a) SELECT * FROM b",
+        "WITH a AS (SELECT * FROM t) SELECT * FROM items WHERE x IN (SELECT x FROM a)",
+        "WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r) SELECT n FROM r",
+    ):
+        assert guard(text, TABLES, PARAMS).sql
+
+
+def test_a_cast_cannot_turn_numbers_into_names_from_the_catalog() -> None:
+    """regrole, regclass, and the like print role and table names, so only value types cast."""
+    for target in ("regrole", "regclass", "oid", '"regrole"', "pg_catalog.regrole", "name"):
+        with pytest.raises(UnsafeQueryError, match="type"):
+            guard(f"SELECT CAST(x AS {target}) FROM t", TABLES, PARAMS)
+    for target in ("numeric(10,2)", "int", "bigint", "double precision", "text", "date",
+                   "timestamp", "boolean", "money", "text[]"):
+        assert guard(f"SELECT CAST(x AS {target}) FROM t", TABLES, PARAMS).sql

@@ -166,6 +166,21 @@ export async function listCollections(
   return requestJson<CollectionSummary[]>(`${base}/workspaces/${workspaceId}/collections`, {});
 }
 
+/**
+ * Run `load`, and after each failure wait the next of `delaysMs` and run it again. Throws the
+ * last error once the delays run out. Covers the seconds an API restart takes.
+ */
+export async function loadWithRetry<T>(load: () => Promise<T>, delaysMs: number[]): Promise<T> {
+  for (const delay of delaysMs) {
+    try {
+      return await load();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  return load();
+}
+
 /** Return the title of one collection in the workspace, or "" when it is not listed. */
 export async function collectionTitle(
   base: string,

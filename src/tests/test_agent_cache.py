@@ -9,6 +9,7 @@ import pytest
 from agent_fixtures import COLLECTION_ID, passage_json
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from redis.exceptions import ConnectionError as RedisConnectionError
+from test_agent_discovery import SUGGESTED
 from test_agent_gateway import parse_events
 from test_agent_research import ScriptedLlm, grade, models, rag_with
 
@@ -22,7 +23,7 @@ from agents.retrieval.models import DocumentOut, Passage
 from agents.supervisor.graph import citation
 from agents.supervisor.research import build_research_graph
 from agents.supervisor.schemas import ResearchDone
-from agents.supervisor.state import CitedAnswer
+from agents.supervisor.state import CitedAnswer, SuggestedPaper
 from app.config.settings import Settings
 
 pytestmark = pytest.mark.anyio
@@ -83,13 +84,13 @@ class Library:
         return self.documents
 
 
-def cited(text: str = "Y [1].", pending: list[str] | None = None,
+def cited(text: str = "Y [1].", suggested: list[SuggestedPaper] | None = None,
           limited_by: str | None = None) -> CitedAnswer:
     """Return an answer that cites passage 1 (or nothing, when the text has no marker)."""
     passage = PASSAGE
     return CitedAnswer(
         text=text, citations=[citation(1, passage)] if "[1]" in text else [],
-        limited_by=limited_by, pending_papers=pending or [],
+        limited_by=limited_by, suggested_papers=suggested or [],
     )
 
 
@@ -144,7 +145,7 @@ async def test_the_key_ignores_spacing_and_case_but_not_the_corpus_or_the_collec
 def test_only_a_cited_unlimited_answer_with_nothing_pending_is_cacheable() -> None:
     """A refusal, a capped answer, a pending paper, and an answer with no citation are not."""
     assert answer_cache.cacheable(cited())
-    assert not answer_cache.cacheable(cited(pending=["A Paper"]))
+    assert not answer_cache.cacheable(cited(suggested=[SUGGESTED]))
     assert not answer_cache.cacheable(cited(limited_by="rewrites"))
     assert not answer_cache.cacheable(cited(text="No marker here."))
     assert not answer_cache.cacheable(cited(text=f"{NOT_ANSWERABLE} [1]"))
@@ -171,17 +172,17 @@ async def test_a_repeated_question_is_a_hit_that_makes_no_search_and_no_model_ca
     assert hits == [False, True]
 
 
-async def test_a_run_with_pending_papers_or_a_refusal_is_not_stored(
+async def test_a_run_with_suggested_papers_or_a_refusal_is_not_stored(
     agent_settings: Settings,
 ) -> None:
-    """The answer of a run that queued papers is not stored, nor is a "not answerable" one."""
+    """The answer of a run that suggested papers is not stored, nor is a "not answerable" one."""
     store = FakeStore()
     cache = make_cache(agent_settings, store, Library([document(1)]))
     refusing = ScriptedLlm(DraftAnswer(answerable=False, text=""))
     await question(cache, agent_settings, ScriptedLlm(grade(2, 3)), refusing, [])
     assert store.data == {}
 
-    done = ResearchDone("t", cited(pending=["A Paper"]), [PASSAGE])
+    done = ResearchDone("t", cited(suggested=[SUGGESTED]), [PASSAGE])
     key = await cache.key("q", COLLECTION)
     assert await cache.put(key, done) is False and store.data == {}
 
@@ -235,4 +236,4 @@ async def test_the_gateway_answers_a_repeat_from_the_cache(agent_settings: Setti
     assert done_2[1]["answer"] == done_1[1]["answer"]
     assert done_2[1]["citations"] == done_1[1]["citations"] and done_2[1]["citations"][0]["text"]
     assert len(seen) == 1 and len(writer.prompts) == 1
-    assert json.loads(json.dumps(done_2[1]))["pending_papers"] == []
+    assert json.loads(json.dumps(done_2[1]))["suggested_papers"] == []

@@ -10,8 +10,9 @@ from fastapi.testclient import TestClient
 
 from app.api import auth
 from app.api.main import app
-from app.api.routes import get_db, get_storage
+from app.api.routes import get_storage
 from app.config.settings import Settings, get_settings
+from app.db.connection import get_db
 from app.rag.providers import web_fetch
 from app.rag.providers.web_fetch import LinkError, fetch_link
 from app.rag.storage.document_storage import LocalStorage

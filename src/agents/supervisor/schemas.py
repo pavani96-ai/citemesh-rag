@@ -29,4 +29,20 @@ class ResearchDone:
     cost_usd: float = 0.0  # the agents' own model calls (grader, rewrite, query, writer)
 
 
-ResearchEvent = ResearchStatus | ResearchDone
+@dataclass(frozen=True)
+class ResearchDelta:
+    """The next words of the answer being written; None means discard the words so far."""
+
+    text: str | None
+
+
+@dataclass(frozen=True)
+class ResearchAnswer:
+    """The checked answer, sent as soon as it exists; the run still has its memory to save."""
+
+    trace_id: str
+    answer: CitedAnswer
+    relevant: list[Passage]
+
+
+ResearchEvent = ResearchStatus | ResearchDelta | ResearchAnswer | ResearchDone

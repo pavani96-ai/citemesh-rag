@@ -616,8 +616,9 @@ def call_cost_usd(settings: Settings, model: str, raw: object) -> float:
 def record_call(
     stage: str, model: str, input_tokens: int | None, output_tokens: int | None,
     duration_ms: float | None = None, cached_tokens: int = 0,
-) -> None:
-    """Log one model call's tokens and cost, and add them to the metrics when known.
+) -> float:
+    """Log one model call's tokens and cost, add them to the metrics when known, and return the
+    cost (0 when unknown).
 
     cached_tokens are input tokens served from Gemini's prompt cache; they are billed at
     GEMINI_CACHED_INPUT_PRICE_FACTOR of the input price.
@@ -632,6 +633,7 @@ def record_call(
         cost_usd=None if cost is None else round(cost, 8),
         duration_ms=None if duration_ms is None else round(duration_ms, 2),
     )
+    return cost or 0.0
 
 
 class UsageEventHandler(BaseEventHandler):

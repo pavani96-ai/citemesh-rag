@@ -13,6 +13,7 @@ from app.rag.providers.profiles import DEFAULT_PROFILE
 
 RUNNING = "running"
 FAILED = "failed"
+MARK_FAILED = "UPDATE collections SET migration_status = %s WHERE id = %s"
 
 # A running rebuild is alive while its stamp is newer than this many seconds (the worker stamps it
 # on every batch). Older means the worker died, and the rebuild counts as failed.
@@ -100,9 +101,12 @@ def activate(db: Db, collection_id: str, target: str) -> None:
 
 def mark_failed(db: Db, collection_id: str) -> None:
     """Keep the old profile and show the rebuild as failed."""
-    db.execute(
-        "UPDATE collections SET migration_status = %s WHERE id = %s", (FAILED, collection_id)
-    )
+    db.execute(MARK_FAILED, (FAILED, collection_id))
+
+
+async def mark_failed_async(db: AsyncDb, collection_id: UUID) -> None:
+    """The API's mark_failed, for a rebuild it could not queue."""
+    await db.execute(MARK_FAILED, (FAILED, collection_id))
 
 
 async def is_migrating(db: AsyncDb, collection_id: UUID) -> bool:

@@ -1,9 +1,11 @@
 """The grader worker: grade passages, rewrite queries, classify questions, ask for papers, and
 keep conversation memory (condense a follow-up, summarize older turns).
 
-Grading, rewriting, and classifying are small-model calls. When the grade says what is missing is
-probably in papers the collection lacks, the grader hands the search to Discovery itself over
-A2A, carrying the budget it has left (peer delegation: the supervisor is not in the middle).
+Rewriting and classifying are small-model calls. Grading passages uses the judge model, since
+the small one rejected passages that plainly answered (2026-12-12). When the grade says what is
+missing is probably in papers the collection lacks, the grader hands the search to Discovery
+itself over A2A, carrying the budget it has left (peer delegation: the supervisor is not in the
+middle).
 A failed delegation does not lose the grade: the report says so in `peer_error`.
 """
 
@@ -21,11 +23,15 @@ logger = get_logger(__name__)
 
 
 class GraderWorker:
-    """Small-model judgement for the loop, and the one worker that may delegate to Discovery."""
+    """Model judgement for the loop, and the one worker that may delegate to Discovery."""
 
-    def __init__(self, llm: AgentLlm, settings: Settings, peers: Caller | None) -> None:
-        """Keep the model, the settings, and the way to reach Discovery (None: no delegation)."""
+    def __init__(
+        self, llm: AgentLlm, settings: Settings, peers: Caller | None, judge: AgentLlm | None = None
+    ) -> None:
+        """Keep the models (no judge: the small one grades too), the settings, and the way to
+        reach Discovery (None: no delegation)."""
         self._llm = llm
+        self._judge = judge or llm
         self._settings = settings
         self._peers = peers
 
@@ -40,7 +46,7 @@ class GraderWorker:
 
     async def grade(self, task: contracts.GradeTask) -> contracts.GradeReport:
         """Keep the relevant passages; delegate the paper search when it is asked for and needed."""
-        grading = await grade_passages(self._llm, task.question, task.passages, self._settings)
+        grading = await grade_passages(self._judge, task.question, task.passages, self._settings)
         report = contracts.GradeReport(
             relevant=grading.relevant, sufficient=grading.sufficient, missing=grading.missing,
             needs_papers=grading.needs_papers, cost_usd=grading.cost_usd,
@@ -67,7 +73,7 @@ class GraderWorker:
             update = {"delegated": True, "tool_calls_used": 1, "peer_error": str(exc)}
             return report.model_copy(update=update)
         update = {
-            "delegated": True, "pending_papers": found.queued_papers,
+            "delegated": True, "suggested": found.suggested,
             "tool_calls_used": 1 + found.tool_calls_used,
             "cost_usd": report.cost_usd + found.cost_usd,
         }
@@ -82,7 +88,7 @@ class GraderWorker:
 
     async def classify(self, task: contracts.ClassifyTask) -> contracts.ClassifyReport:
         """Say whether the question is a simple lookup or needs the research loop."""
-        route, cost = await classify_question(self._llm, task.question)
+        route, cost = await classify_question(task.question, self._settings)
         return contracts.ClassifyReport(route=route, cost_usd=cost)
 
     async def condense(self, task: contracts.CondenseTask) -> contracts.CondenseReport:

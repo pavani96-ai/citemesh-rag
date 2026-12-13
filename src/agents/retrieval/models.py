@@ -32,6 +32,7 @@ class CollectionOut(RagModel):
     workspace_id: UUID
     title: str
     research: bool
+    can_edit: bool = False
 
 
 class Passage(RagModel):

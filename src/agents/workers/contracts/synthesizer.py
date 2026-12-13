@@ -19,10 +19,10 @@ class WriteReport(Report):
     """The outcome of the writer: an answer, or why there is none to quote.
 
     citation_rejected: the draft cited a passage it was not given. unusable: the model's reply
-    did not fit its schema.
+    did not fit its schema. refused: the answer failed the leak check or the answer rail.
     """
 
-    outcome: Literal["answered", "citation_rejected", "unusable"] = "unusable"
+    outcome: Literal["answered", "citation_rejected", "unusable", "refused"] = "unusable"
     answer: CitedAnswer | None = None
 
 

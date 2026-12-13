@@ -20,14 +20,14 @@ appends to the same list.
 import datetime
 import json
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from decimal import Decimal
 from typing import Any
 
 from opentelemetry import context as otel_context
-from opentelemetry import trace
+from opentelemetry import propagate, trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor, TracerProvider
 from opentelemetry.trace import Tracer
@@ -36,6 +36,7 @@ from app.config.settings import Settings
 from app.observability.logs import get_logger
 from app.observability.metrics import record_stage
 from app.schema.models import ExecutedQuery
+from app.utils import fingerprint
 
 # OpenTelemetry tracer and stage spans.
 
@@ -85,6 +86,44 @@ def _stage_span(stage: str) -> AbstractContextManager[Any]:
     return get_tracer(__name__).start_as_current_span(stage)
 
 
+# Joining a caller's trace. Only our own services sign `traceparent`, so an outside caller
+# cannot put its requests into a trace of its choosing.
+
+
+# Every FastAPI app is built with these. FastAPI's own telemetry (0.168) would join any caller's
+# `traceparent`, signed or not, and record exception messages and request input.
+FASTAPI_TELEMETRY_OFF = {
+    "tracing": False, "metrics": False, "logs": False, "operation_spans": False,
+}
+
+
+TRACE_PARENT_HEADER = "traceparent"
+TRACE_SIGNATURE_HEADER = "x-trace-signature"
+
+
+def sign_trace_headers(headers: dict[str, str], key: str) -> None:
+    """Add the signature of `traceparent`, when there is one and a key to sign it with."""
+    if key and TRACE_PARENT_HEADER in headers:
+        headers[TRACE_SIGNATURE_HEADER] = fingerprint.signature(key, headers[TRACE_PARENT_HEADER])
+
+
+def signed_parent(headers: Mapping[str, str], key: str) -> otel_context.Context | None:
+    """Return the caller's trace context when its `traceparent` is signed with our key."""
+    parent = headers.get(TRACE_PARENT_HEADER, "")
+    sent = headers.get(TRACE_SIGNATURE_HEADER, "")
+    if not (key and parent and fingerprint.signature_matches(key, parent, sent)):
+        return None
+    return propagate.extract({TRACE_PARENT_HEADER: parent})
+
+
+def _joined_context() -> otel_context.Context | None:
+    """The caller's span as a context when this request joined a caller's trace, else None."""
+    parent = getattr(trace.get_current_span(), "parent", None)
+    if parent is None or not parent.is_remote:
+        return None
+    return trace.set_span_in_context(trace.NonRecordingSpan(parent))
+
+
 # Langfuse traces for requests and worker jobs.
 
 
@@ -101,6 +140,7 @@ LLM_METHODS = (
     "acomplete", "achat", "astream_complete", "astream_chat",
 )
 INSTRUMENTOR_SCOPE = "openinference"
+FIRST_TOKEN_EVENT = "First Token Stream Event"  # added by the instrumentor on a stream's first text
 # The agents' tracers are named after their modules (`agents.supervisor.research`). Langfuse
 # exports only LLM-instrumentor spans by default, so these scopes are added.
 AGENT_SCOPE = "agents."
@@ -195,6 +235,27 @@ class ThinkingTokenProcessor(SpanProcessor):
         """Nothing to do when a span ends."""
 
 
+class StreamEndProcessor(SpanProcessor):
+    """Ends an instrumentor model-call span when its stream ends.
+
+    For a streamed call the instrumentor closes the span after the last piece but stamps it with
+    the time the stream started, so Langfuse showed every streamed call as 0.0 s. Only a span
+    that got text from its stream is restamped: the instrumentor also opens one that no stream
+    feeds and closes it 60 s later, which must not look like a 60 s call.
+    """
+
+    def _on_ending(self, span: Span) -> None:
+        """Stamp a fed stream's span with the current time, while it can still change."""
+        scope = span.instrumentation_scope.name if span.instrumentation_scope else ""
+        if not scope.startswith(INSTRUMENTOR_SCOPE):
+            return
+        if any(event.name == FIRST_TOKEN_EVENT for event in span.events):
+            span._end_time = time.time_ns()  # the SDK has no setter for an ended span
+
+    def on_end(self, span: ReadableSpan) -> None:
+        """Nothing to do when a span ends."""
+
+
 def hidden_output_tokens(attributes: Any) -> int:
     """Return total minus prompt minus output tokens (Gemini thinking), or 0 when unknown."""
     counts = [attributes.get(key) for key in (PROMPT_TOKENS, OUTPUT_TOKENS, TOTAL_TOKENS)]
@@ -219,6 +280,7 @@ def configure_langfuse(settings: Settings) -> bool:
 
     _add_processor(StageNameProcessor(current_stage))
     _add_processor(ThinkingTokenProcessor())
+    _add_processor(StreamEndProcessor())
     _add_processor(AgentObservationProcessor())
     _environment = settings.langfuse_environment
     _client = Langfuse(
@@ -382,19 +444,29 @@ class RequestTrace:
 def start_request_trace(
     name: str, question: str, *, user_id: str, session_id: str | None, metadata: dict[str, str],
 ) -> RequestTrace:
-    """Open a request's root observation with the user's question and trace attributes."""
+    """Open a request's root observation with the user's question and trace attributes.
+
+    A request that joined a caller's trace nests under the caller's span and leaves the trace's
+    name as the caller set it.
+    """
     if _client is None:
         return RequestTrace(None, otel_context.get_current())
     from langfuse import propagate_attributes
 
-    with _client.start_as_current_observation(
-        name=name, as_type=ROOT_TYPE, input=question, end_on_exit=False
-    ) as observation:
-        with propagate_attributes(
-            user_id=user_id, session_id=session_id, metadata=metadata, trace_name=name,
-            environment=_environment,
-        ):
-            context = otel_context.get_current()
+    joined = _joined_context()
+    token = None if joined is None else otel_context.attach(joined)
+    try:
+        with _client.start_as_current_observation(
+            name=name, as_type=ROOT_TYPE, input=question, end_on_exit=False
+        ) as observation:
+            with propagate_attributes(
+                user_id=user_id, session_id=session_id, metadata=metadata,
+                trace_name=name if joined is None else None, environment=_environment,
+            ):
+                context = otel_context.get_current()
+    finally:
+        if token is not None:
+            otel_context.detach(token)
     return RequestTrace(observation, context)
 
 

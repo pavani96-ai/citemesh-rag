@@ -1,14 +1,17 @@
 """Tests for conversation memory: condense a follow-up, keep the last turns, fold older ones."""
 
+import asyncio
 import json
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from agent_fixtures import COLLECTION_ID
+from async_fakes import fake_decision_client
 from langgraph.checkpoint.memory import InMemorySaver
 from test_agent_gateway import ask, parse_events
 from test_agent_research import ScriptedLlm, grade, models, rag_with
+from typesafe_sdk import TypeSafeError
 
 from agents.cache import answer_cache
 from agents.exceptions import ModelOutputError, RagError
@@ -16,8 +19,9 @@ from agents.interfaces.gateway import create_app
 from agents.llm import history, schemas
 from agents.retrieval.factory import build_rag_client
 from agents.supervisor import research
-from agents.supervisor.schemas import ResearchDone
+from agents.supervisor.schemas import ResearchAnswer, ResearchDone
 from agents.supervisor.state import Turn
+from app.config import typesafe
 from app.config.settings import Settings
 
 COLLECTION = UUID(COLLECTION_ID)
@@ -90,8 +94,8 @@ async def test_old_turns_fold_into_a_summary_and_the_last_ones_stay(
     grader = ScriptedLlm(
         grade(1, 2, 3),
         schemas.StandaloneQuestion(question="Q2 standalone?"), grade(1, 2, 3),
-        schemas.StandaloneQuestion(question="Q3 standalone?"), grade(1, 2, 3),
         schemas.HistorySummary(summary="The user asked about CRAG."),
+        schemas.StandaloneQuestion(question="Q3 standalone?"), grade(1, 2, 3),
     )
     writer = ScriptedLlm(written("A1 [1]."), written("A2 [1]."), written("A3 [1]."))
     conversation = uuid4()
@@ -102,7 +106,7 @@ async def test_old_turns_fold_into_a_summary_and_the_last_ones_stay(
     saved = (await graph.aget_state({"configurable": {"thread_id": str(conversation)}})).values
     assert [turn.question for turn in saved["history"]] == ["Q2?", "Q3?"]
     assert saved["summary"] == "The user asked about CRAG."
-    assert "Q1?" in grader.prompts[-1] and "Q2?" not in grader.prompts[-1]
+    assert "Q1?" in grader.prompts[-3] and "Q2?" not in grader.prompts[-3]
 
 
 async def test_a_failed_summary_keeps_every_turn_for_the_next_try(
@@ -111,8 +115,8 @@ async def test_a_failed_summary_keeps_every_turn_for_the_next_try(
     """If the summary call fails the answer stands and no turn is dropped."""
     settings = agent_settings.model_copy(update={"agent_history_turns": 1})
     grader = ScriptedLlm(
-        grade(1, 2, 3), schemas.StandaloneQuestion(question="Q2 standalone?"), grade(1, 2, 3),
-        schemas.HistorySummary(summary="word " * 500),
+        grade(1, 2, 3), schemas.HistorySummary(summary="word " * 500),
+        schemas.StandaloneQuestion(question="Q2 standalone?"), grade(1, 2, 3),
     )
     writer = ScriptedLlm(written("A1 [1]."), written("A2 [1]."))
     conversation = uuid4()
@@ -291,3 +295,130 @@ async def test_a_question_refused_for_an_expired_token_is_not_recorded_as_failed
     assert raised.value.status_code == 401
     saved = (await graph.aget_state({"configurable": {"thread_id": str(conversation)}})).values
     assert not saved.get("history")
+
+
+class SlowSummary(ScriptedLlm):
+    """A grader and writer in one that replies by schema and holds the summary until released."""
+
+    def __init__(self) -> None:
+        """Start with no call made and the summary held."""
+        super().__init__()
+        self.calls: list[str] = []
+        self.release = asyncio.Event()
+        self.cancelled = False
+
+    async def reply(self, prompt, schema, stage):
+        """Record the stage, then answer for the asked schema."""
+        self.calls.append(stage)
+        if schema is schemas.HistorySummary:
+            try:
+                await self.release.wait()
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+            return schemas.Reply(schemas.HistorySummary(summary="Earlier: CRAG."), 0.01)
+        await asyncio.sleep(0.01)  # a real call yields, which lets the summary start
+        if schema is schemas.StandaloneQuestion:
+            return schemas.Reply(schemas.StandaloneQuestion(question="Alone?"), 0.01)
+        if schema is schemas.DraftAnswer:
+            return schemas.Reply(written("An answer [1]."), 0.01)
+        return schemas.Reply(grade(1, 2, 3), 0.01)
+
+
+async def test_the_summary_is_made_beside_the_answer_and_never_holds_it(
+    agent_settings: Settings,
+) -> None:
+    """The summary starts before the answer is written, and the answer arrives while the summary
+    is still running; a question that fails cancels the summary."""
+    settings = agent_settings.model_copy(update={"agent_history_turns": 1})
+    model, conversation, failing = SlowSummary(), uuid4(), {"on": False}
+
+    def search(request: httpx.Request) -> httpx.Response:
+        """Answer a search, or refuse it while the test wants the question to fail."""
+        if failing["on"]:
+            return httpx.Response(503, json={"detail": "busy"})
+        return rag_with([[1, 2, 3]], []).handle_request(request)
+
+    rag = build_rag_client(settings, transport=httpx.MockTransport(search))
+    graph = research.build_research_graph(
+        rag, settings, models(model, model), checkpointer=InMemorySaver()
+    )
+
+    async def run(question: str) -> None:
+        """Ask one question, releasing the summary only once the answer has arrived."""
+        async for event in research.stream_research(
+            graph, question, COLLECTION, settings, conversation
+        ):
+            if isinstance(event, ResearchAnswer):
+                model.release.set()
+
+    await asyncio.wait_for(run("Q1?"), 5)
+    model.calls.clear()
+    model.release.clear()
+    await asyncio.wait_for(run("Q2?"), 5)
+    assert model.calls.index(history.SUMMARIZE_STAGE) < model.calls.index("agent_answer")
+    saved = (await graph.aget_state({"configurable": {"thread_id": str(conversation)}})).values
+    assert saved["summary"] == "Earlier: CRAG."
+
+    model.release.clear()
+    failing["on"] = True
+    with pytest.raises(RagError):
+        await asyncio.wait_for(run("Q3?"), 5)
+    await asyncio.sleep(0)
+    assert model.cancelled
+
+
+class Checker:
+    """A TypeSafe client that gives every follow-up check the same verdict, or fails."""
+
+    def __init__(self, choice: str, confidence: float = 0.99, broken: bool = False) -> None:
+        """Keep the verdict."""
+        self.choice, self.confidence, self.broken = choice, confidence, broken
+
+    async def system_one(self, **call: object) -> object:
+        """Return the verdict in the typed shape asked for, or raise as a busy service does."""
+        if self.broken:
+            raise TypeSafeError("busy")
+        await asyncio.sleep(0)
+        return call["response_model"](
+            model="jev-latest", usage={"input_tokens": 100, "output_tokens": 0},
+            alone={"choice": self.choice, "confidence": self.confidence,
+                   "probabilities": {self.choice: self.confidence}},
+        )
+
+
+async def test_a_clear_follow_up_is_not_rewritten_and_any_doubt_rewrites_it(
+    agent_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a confident "standalone" keeps the question as typed, without waiting for the rewrite
+    call; "follow_up", a low confidence, a failed check, or no key all rewrite it."""
+    turns = [Turn(question="What is CRAG?", answer="A corrector.")]
+
+    async def ask_with(checker: Checker | None) -> str:
+        """Condense one question with the given check, over a slow rewrite model."""
+        monkeypatch.setattr(typesafe, "open_rail_client", fake_decision_client(checker))
+        model = SlowSummary()
+        question, _ = await asyncio.wait_for(history.condense_question(
+            model, "What is Self-RAG?", "", turns, agent_settings), 5)
+        return question
+
+    assert await ask_with(Checker("standalone")) == "What is Self-RAG?"
+    for doubt in (Checker("follow_up"), Checker("standalone", confidence=0.3),
+                  Checker("standalone", broken=True), None):
+        assert await ask_with(doubt) == "Alone?"
+
+
+async def test_an_answer_stopped_by_a_cap_is_remembered(agent_settings: Settings) -> None:
+    """A follow-up after a capped answer still knows what was asked and what was said."""
+    update = {"agent_history_turns": 3, "agent_max_steps": 1}
+    settings = agent_settings.model_copy(update=update)
+    conversation = uuid4()
+
+    graph, _, done = await converse(
+        settings, ScriptedLlm(), ScriptedLlm(), ["What is CRAG?"], conversation
+    )
+
+    assert done[-1].answer.limited_by == "steps"
+    saved = (await graph.aget_state({"configurable": {"thread_id": str(conversation)}})).values
+    assert [turn.question for turn in saved["history"]] == ["What is CRAG?"]
+    assert saved["history"][0].answer == done[-1].answer.text[:settings.agent_history_answer_chars]

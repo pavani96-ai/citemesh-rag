@@ -36,3 +36,20 @@ def test_row_limit_fails_instead_of_truncating() -> None:
     text = "n\n" + "\n".join(str(i) for i in range(6)) + "\n"
     with pytest.raises(DatasetLimitError, match="limit is 5"):
         table_ingest.parse_tabular(text.encode(), ".csv", 5, LIMIT_COLUMNS)
+
+
+def test_a_cell_that_only_looks_like_a_list_stays_text() -> None:
+    """{[1]} is not a value Python can build: the cell is kept, the import goes on."""
+    for cell in ("{[1]}", "{{}: 1}", "[1", "{a}"):
+        assert table_ingest.parse_literal(cell) == cell
+
+
+def test_a_record_field_named_like_the_row_key_does_not_replace_it() -> None:
+    """The child rows still join to their own main row; the record's value is kept beside it."""
+    cells = ['[{"source_row": "abc", "qty": 1}]', '[{"Source Row": 7, "qty": 2}]']
+    child = table_ingest.nested_children("orders", cells)
+    specs, rows = table_ingest.typed_child(child)
+
+    assert [row[0] for row in rows] == [1, 2]
+    assert [spec.name for spec in specs] == ["record_source_row", "qty"]
+    assert [row[1] for row in rows] == ["abc", "7"]

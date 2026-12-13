@@ -228,6 +228,7 @@ def _column_warnings(spec: ColumnSpec) -> list[str]:
 
 MAIN_TABLE = "t"
 ROW_KEY = "source_row"
+RECORD_ROW_KEY = "record_source_row"  # a record's own field of that name, kept beside the key
 VALUE_COLUMN = "value"
 SHAPE_PLAIN = "plain"
 SHAPE_DICT = "dict"
@@ -271,7 +272,7 @@ def parse_literal(value: Any) -> Any:
         return value
     try:
         return ast.literal_eval(value)
-    except (ValueError, SyntaxError):
+    except (ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
         return value
 
 
@@ -337,7 +338,8 @@ def _add_child_rows(child: ChildRows, row_key: int, value: Any) -> None:
 
 def _add_record(child: ChildRows, row_key: int, record: dict[str, Any]) -> None:
     """Add one record as a child row with flattened fields."""
-    flat = flatten_dict(record, "")
+    fields = flatten_dict(record, "").items()
+    flat = {RECORD_ROW_KEY if name == ROW_KEY else name: value for name, value in fields}
     for name in flat:
         child.add_field(name)
     child.rows.append({ROW_KEY: row_key, **flat})

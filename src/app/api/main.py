@@ -1,5 +1,6 @@
 """FastAPI application entry point: logging, tracing, CORS, and the request middleware."""
 
+import asyncio
 import re
 import time
 import uuid
@@ -8,13 +9,17 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from opentelemetry.trace import Span
 
 from app.api.routes import router
+from app.api.upload_limit import UploadLimit
+from app.config.gemini import unusable_reply
 from app.config.settings import get_settings
 from app.observability import get_logger, metrics, start_log_context, tracing
+from app.rag.prompts import prompts
 from app.rag.providers import llm
+from app.rag.retrieval import retrieval
 from app.rag.storage.chunk_store import close_async_chunk_stores
 
 # Methods and headers the web UI (another origin) sends to the API.
@@ -39,7 +44,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         llm.warm_models(settings)
     except (HTTPException, *llm.GENERATION_ERRORS) as caught:
         logger.warning("model_warmup_failed", error_type=type(caught).__name__)
+    searching = asyncio.create_task(retrieval.warm_search(settings))  # start-up does not wait
     yield
+    searching.cancel()
+    await asyncio.gather(searching, return_exceptions=True)
     await close_async_chunk_stores()
     tracing.shutdown_langfuse()
 
@@ -49,12 +57,28 @@ def parse_origins(raw: str) -> list[str]:
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
-app = FastAPI(title="Document workspace API", lifespan=lifespan)
+app = FastAPI(
+    title="Document workspace API", lifespan=lifespan, telemetry=tracing.FASTAPI_TELEMETRY_OFF
+)
+# Added before CORS, so it runs inside it and the browser can read its 413.
+app.add_middleware(UploadLimit, settings=settings)
 app.add_middleware(
     CORSMiddleware, allow_origins=parse_origins(settings.web_origins),
     allow_methods=CORS_METHODS, allow_headers=CORS_HEADERS, expose_headers=["x-request-id"],
 )
 app.include_router(router)
+
+
+@app.exception_handler(RuntimeError)
+@app.exception_handler(ValueError)
+async def report_cut_off(_request: Request, error: Exception) -> JSONResponse:
+    """Answer 502 with a clear message when Gemini stopped before the reply was complete; any
+    other error goes on as it was."""
+    reason = unusable_reply(error)
+    if reason is None:
+        raise error
+    logger.warning("model_reply_unusable", stage="request", reason=reason)
+    return JSONResponse({"detail": prompts.ANSWER_CUT_OFF}, status_code=502)
 
 
 @app.middleware("http")
@@ -63,13 +87,17 @@ async def add_request_context(
 ) -> Response:
     """Bind a request ID to every log line, trace the request, and log and count it once.
 
+    A `traceparent` signed by one of our services continues that trace; any other is ignored.
+
     A request that raises is still logged and counted, as a 500, before the error goes on.
     """
     request_id = resolve_request_id(request.headers.get("x-request-id"))
     start_log_context(request_id=request_id)
     started = time.perf_counter()
     status_code = 500
-    with tracer.start_as_current_span(f"HTTP {request.method}") as span:
+    key = settings.langfuse_secret_key.get_secret_value()
+    parent = tracing.signed_parent(request.headers, key)
+    with tracer.start_as_current_span(f"HTTP {request.method}", context=parent) as span:
         _start_span(span, request, request_id)
         try:
             response = await call_next(request)

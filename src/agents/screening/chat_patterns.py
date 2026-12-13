@@ -71,6 +71,11 @@ CATALOG = re.compile(
 )
 
 
+# Words a question about the file list uses. The classifier's "catalog" choice counts only with
+# one: it once read "the names of the reflection tokens" as asking for the files.
+MENTIONS_FILES = re.compile(rf"\b(?:{NOUN}|pages?|titles?|collection|upload(?:ed|s)?)\b")
+
+
 def clean(message: str) -> str:
     """Lower-case the message and keep only letters, digits, apostrophes, and single spaces."""
     text, _ = normalize(message)
@@ -80,6 +85,11 @@ def clean(message: str) -> str:
 def is_catalog_question(message: str) -> bool:
     """True when the whole message asks which documents the collection holds, or how many."""
     return CATALOG.fullmatch(FILLER.sub("", clean(message)).strip()) is not None
+
+
+def mentions_files(message: str) -> bool:
+    """True when the message says anything about files, papers, or the collection."""
+    return MENTIONS_FILES.search(clean(message)) is not None
 
 
 def chat_kind(message: str) -> str | None:

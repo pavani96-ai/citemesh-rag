@@ -26,7 +26,10 @@ def build_rag_client(
     http = httpx.AsyncClient(
         base_url=str(settings.rag_base_url), timeout=timeout, transport=transport
     )
-    return RagClient(http, retry_policy(settings), auth.UserTokenFirst(token_provider(settings)))
+    return RagClient(
+        http, retry_policy(settings), auth.UserTokenFirst(token_provider(settings)),
+        trace_key=settings.langfuse_secret_key.get_secret_value(),
+    )
 
 
 def retry_policy(settings: Settings) -> RetryPolicy:

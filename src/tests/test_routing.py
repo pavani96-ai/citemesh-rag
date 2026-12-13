@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 from typesafe_sdk import Choice, ChoiceAnswer, Usage
 
+from app.config import typesafe
 from app.config.settings import get_settings
-from app.rag.providers import typesafe
 from app.rag.routing import classifier
 from app.rag.routing.classifier import (
     RouterAnswerInvalid,

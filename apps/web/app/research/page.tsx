@@ -4,7 +4,7 @@
  * Research mode for one collection (QueryMesh). Sends a question to the gateway, shows each
  * step of the run as it finishes, then the cited answer. Nothing is saved on the server: the
  * finished runs and the conversation ID are kept in this tab's sessionStorage, so a reload shows
- * the earlier answers and a follow-up is answered with them in mind. Sign-out or "New question"
+ * the earlier answers and a follow-up is answered with them in mind. Sign-out or "Clear session"
  * clears them. Design: docs/design-research-ui.md.
  */
 
@@ -19,6 +19,7 @@ import {
 } from "../../lib/api";
 import {
   type ResearchRun,
+  answerText,
   EXAMPLE_QUESTIONS,
   citedPassages,
   clearConversation,
@@ -29,11 +30,23 @@ import {
   saveConversation,
   saveRuns,
   streamResearch,
+  suggestions,
+  draftText,
+  nextDraft,
 } from "../../lib/research-stream";
 import { AnswerText, SourcePanel } from "../components/answer";
 import { DocumentsPanel } from "../components/documents-panel";
 import { RunView } from "../components/run-trail";
 import { StudioShell } from "../components/studio-shell";
+import { SuggestedPapers } from "../components/suggested-papers";
+
+/**
+ * Shown under "Clear session" before the questions on screen are removed; they cannot be brought
+ * back. It is part of the page because a browser can block its own popups, and a blocked one
+ * answers "no" without showing anything.
+ */
+const CLEAR_SESSION_CONFIRMATION =
+  "Clear this session? Its questions and answers are removed and cannot be brought back.";
 
 /** Read the collection ID from the page URL, or an empty string when it is missing. */
 function collectionFromUrl(): string {
@@ -57,6 +70,7 @@ export default function ResearchPage() {
   const [selected, setSelected] = useState<CitedPassage | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // QueryMesh keeps this conversation's earlier turns behind this ID.
   const [conversationId, setConversationId] = useState<string | undefined>(undefined);
@@ -119,8 +133,18 @@ export default function ResearchPage() {
     }
   }
 
+  /** Ask before clearing a session that has questions; an empty one is cleared at once. */
+  function askToClear(): void {
+    if (runs.length > 0) {
+      setConfirmingClear(true);
+      return;
+    }
+    clearSession();
+  }
+
   /** Start an empty session list and a new conversation; earlier answers leave the screen. */
-  function startNewQuestion(): void {
+  function clearSession(): void {
+    setConfirmingClear(false);
     clearConversation(collectionId);
     setConversationId(undefined);
     setRuns([]);
@@ -138,6 +162,7 @@ export default function ResearchPage() {
     const id = Date.now();
     const startedAt = Date.now();
     setBusy(true);
+    setConfirmingClear(false);
     setError(null);
     setSelected(null);
     setDraft("");
@@ -157,12 +182,15 @@ export default function ResearchPage() {
               setConversationId(done.conversation_id);
               saveConversation(collectionId, done.conversation_id);
             }
-            updateRun(id, (run) => ({ ...run, done, elapsedMs: Date.now() - startedAt }));
+            const elapsed = Date.now() - startedAt; // the first time: when the answer showed
+            updateRun(id, (run) => ({ ...run, done, elapsedMs: run.elapsedMs ?? elapsed }));
           },
+          onDelta: (text) =>
+            updateRun(id, (run) => ({ ...run, draft: nextDraft(run.draft ?? "", text) })),
         },
       );
     } catch (caught) {
-      setRuns((previous) => previous.filter((run) => run.id !== id));
+      setRuns((previous) => previous.filter((run) => run.id !== id || run.done !== null));
       setDraft(query);
       setError(caught instanceof Error ? caught.message : "The research run could not be completed.");
     } finally {
@@ -195,11 +223,31 @@ export default function ResearchPage() {
           <button
             type="button"
             className="button-primary new-chat"
-            onClick={startNewQuestion}
+            onClick={askToClear}
             disabled={busy}
           >
-            New question
+            Clear session
           </button>
+          {confirmingClear ? (
+            <div className="clear-confirm" role="alert">
+              <p>{CLEAR_SESSION_CONFIRMATION}</p>
+              <button
+                type="button"
+                className="button-danger"
+                onClick={clearSession}
+                disabled={busy}
+              >
+                Yes, clear
+              </button>
+              <button
+                type="button"
+                className="button-secondary"
+                onClick={() => setConfirmingClear(false)}
+              >
+                Keep
+              </button>
+            </div>
+          ) : null}
           <label className="check-row">
             <input
               type="checkbox"
@@ -225,7 +273,7 @@ export default function ResearchPage() {
             base={base}
             collectionId={collectionId}
             canAdd={false}
-            note="Query Mesh adds arXiv papers to this collection, which Custom RAG shares. Deleting a paper removes it from both."
+            note="Query Mesh suggests arXiv papers; only the ones you pick are added to this collection, which Custom RAG shares. Deleting a paper removes it from both."
           />
         </nav>
 
@@ -258,10 +306,16 @@ export default function ResearchPage() {
                 <div className="message assistant">
                   <h2 className="visually-hidden">Answer</h2>
                   <RunView run={run} running={run.done === null} />
+                  {!run.done && draftText(run.draft ?? "") ? (
+                    <AnswerText
+                      message={{ content: draftText(run.draft ?? ""), citations: [] }}
+                      onSelect={setSelected}
+                    />
+                  ) : null}
                   {run.done ? (
                     <>
                       <AnswerText
-                        message={{ content: run.done.answer, citations: citedPassages(run.done) }}
+                        message={{ content: answerText(run.done), citations: citedPassages(run.done) }}
                         onSelect={setSelected}
                       />
                       {limitNote(run.done.limited_by) ? (
@@ -269,6 +323,10 @@ export default function ResearchPage() {
                           {limitNote(run.done.limited_by)}
                         </p>
                       ) : null}
+                      <SuggestedPapers
+                        collectionId={collectionId}
+                        papers={suggestions(run.done)}
+                      />
                     </>
                   ) : null}
                 </div>

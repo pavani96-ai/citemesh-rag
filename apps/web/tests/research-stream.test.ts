@@ -8,8 +8,13 @@ import { test } from "node:test";
 
 import {
   type ResearchStatus,
+  addOutcomeNote,
+  addPapers,
+  answerText,
   citedPassages,
   dispatchResearchEvent,
+  draftText,
+  nextDraft,
   lastGrade,
   limitNote,
   MAX_STORED_RUNS,
@@ -20,6 +25,7 @@ import {
   meshChip,
   saveConversation,
   saveRuns,
+  suggestions,
   timelineLines,
 } from "../lib/research-stream";
 
@@ -98,7 +104,32 @@ test("a cap shows a note; a finished run shows none", () => {
   assert.match(limitNote("steps") ?? "", /steps limit/);
   assert.equal(limitNote("blocked"), null);
   assert.equal(limitNote("not_research"), null);
-  assert.match(limitNote("papers") ?? "", /queued for ingestion/);
+  assert.equal(limitNote("unclear"), null);
+  assert.match(limitNote("papers") ?? "", /papers you have not added/);
+});
+
+test("the draft grows word by word and a discard empties it", () => {
+  assert.equal(nextDraft(nextDraft("", "Self-RAG "), "critiques."), "Self-RAG critiques.");
+  assert.equal(nextDraft("Self-RAG", null), "");
+});
+
+test("the draft is shown without citation numbers, even one still arriving", () => {
+  assert.equal(draftText("A claim [2]. Another [1, 3]."), "A claim. Another.");
+  assert.equal(draftText("A claim [1"), "A claim");
+  assert.equal(draftText("A claim ["), "A claim");
+});
+
+test("delta goes to its handler and an early answer is handled as the answer", () => {
+  const seen: (string | null)[] = [];
+  const handlers = {
+    onStatus: () => undefined,
+    onDelta: (text: string | null) => seen.push(text),
+    onDone: () => seen.push("done"),
+  };
+  dispatchResearchEvent({ event: "delta", data: { text: "Hi" } }, handlers);
+  dispatchResearchEvent({ event: "delta", data: { text: null } }, handlers);
+  dispatchResearchEvent({ event: "answer", data: {} }, handlers);
+  assert.deepEqual(seen, ["Hi", null, "done"]);
 });
 
 test("status and done go to their handlers; an error event throws its message", () => {
@@ -106,6 +137,7 @@ test("status and done go to their handlers; an error event throws its message", 
   const handlers = {
     onStatus: (status: ResearchStatus) => seen.push(status.step),
     onDone: () => seen.push("done"),
+    onDelta: () => seen.push("delta"),
   };
   dispatchResearchEvent({ event: "status", data: { ...SEARCHED } }, handlers);
   dispatchResearchEvent({ event: "done", data: {} }, handlers);
@@ -147,7 +179,7 @@ test("a collection's conversation ID is kept across the sign-in screen, and a ba
   assert.equal(loadConversation("col-2", storage), undefined);
   values.set("knowledge-studio.mesh-conversation.col-3", "not-an-id");
   assert.equal(loadConversation("col-3", storage), undefined);
-  // "New question" forgets the ID, so the next question starts a new conversation.
+  // "Clear session" forgets the ID, so the next question starts a new conversation.
   clearConversation("col-1", storage);
   assert.equal(loadConversation("col-1", storage), undefined);
 });
@@ -219,4 +251,47 @@ test("signing out forgets every collection's runs and conversation but not other
   storage.values.set("other.key", "kept");
   forgetResearchSession(storage);
   assert.deepEqual([...storage.values.keys()], ["other.key"]);
+});
+
+test("a run saved before suggestions existed has none", () => {
+  const done = { answer: "A.", citations: [], limited_by: null, trace_id: "t" };
+  const paper = { arxiv_id: "2411.00002v1", title: "A Paper", url: "https://arxiv.org/abs/x" };
+  assert.deepEqual(suggestions(done), []);
+  assert.deepEqual(suggestions({ ...done, suggested_papers: [paper] }), [paper]);
+});
+
+test("each add outcome says what happened", () => {
+  assert.equal(addOutcomeNote("queued"), "Queued. It is searchable in a few minutes.");
+  assert.equal(addOutcomeNote("already_held"), "Already added or waiting to download.");
+  assert.equal(addOutcomeNote("cap_reached"), "A paper limit is reached. Nothing was added.");
+  assert.equal(addOutcomeNote("lookup_failed"), "arXiv did not answer. Try again.");
+  assert.equal(addOutcomeNote("not_found"), "arXiv has no such paper.");
+  assert.equal(addOutcomeNote("out_of_scope"), "Outside this service's subject areas.");
+});
+
+test("adding sends only the picked IDs and returns each outcome", async () => {
+  const sent: { url: string; body: unknown }[] = [];
+  const results = [{ arxiv_id: "2411.00002v1", outcome: "queued" as const }];
+  const fake = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    return new Response(JSON.stringify({ results }), { status: 200 });
+  }) as typeof fetch;
+  const body = { collection_id: "col-1", arxiv_ids: ["2411.00002v1"] };
+  assert.deepEqual(await addPapers("http://gateway.test", body, fake), results);
+  assert.deepEqual(sent, [{ url: "http://gateway.test/papers/add", body }]);
+});
+
+test("the answer does not repeat the papers that are listed to tick", () => {
+  const paper = { arxiv_id: "2411.00002v1", title: "A Paper", url: "https://arxiv.org/abs/x" };
+  const answer =
+    "These arXiv papers may cover it:\n- A Paper (arXiv:2411.00002v1, https://arxiv.org/abs/x)\n" +
+    "Nothing was added. Pick the ones you want added.";
+  const done = { answer, citations: [], limited_by: "papers", trace_id: "t" };
+  assert.equal(
+    answerText({ ...done, suggested_papers: [paper] }),
+    "These arXiv papers may cover it (listed below).\nNothing was added. Pick the ones you want added.",
+  );
+  assert.equal(answerText(done), answer);
+  const bullets = "Two parts:\n- one [1]\n- two [2]";
+  assert.equal(answerText({ ...done, answer: bullets, suggested_papers: [paper] }), bullets);
 });

@@ -24,7 +24,12 @@ from app.observability.metrics import record_agent_http
 
 PDF_MAGIC = b"%PDF-"
 SEARCH_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
-MAX_SEARCH_WORDS = 6
+MAX_SEARCH_WORDS = 4
+# arXiv does not index these (Lucene's English stop words): requiring one finds nothing.
+UNINDEXED_WORDS = frozenset(
+    "a an and are as at be but by for if in into is it no not of on or such that the their then "
+    "there these they this to was will with".split()
+)
 
 RECENT = ("lastUpdatedDate", "descending")
 
@@ -35,11 +40,12 @@ tracer = trace.get_tracer(__name__)
 def arxiv_search_query(keywords: str, categories: list[str]) -> str | None:
     """Return the arXiv `search_query` for the keywords inside the categories, or None.
 
-    Only letters, digits, and hyphens survive, so model-written text can add no operators. Up to
-    MAX_SEARCH_WORDS different words must all appear (in title, abstract, or anywhere in the
-    entry); None when no word is left.
+    Only letters, digits, and hyphens survive, so model-written text can add no operators. Words
+    arXiv does not index are dropped. Up to MAX_SEARCH_WORDS different words must all appear (in
+    title, abstract, or anywhere in the entry); None when no word is left.
     """
-    words = list(dict.fromkeys(w.lower() for w in SEARCH_WORD.findall(keywords)))
+    found = dict.fromkeys(w.lower() for w in SEARCH_WORD.findall(keywords))
+    words = [word for word in found if word not in UNINDEXED_WORDS]
     if not words or not categories:
         return None
     terms = " AND ".join(f"all:{word}" for word in words[:MAX_SEARCH_WORDS])

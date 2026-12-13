@@ -8,6 +8,7 @@ left without the new vector.
 from uuid import UUID
 
 from fastapi import HTTPException
+from kombu.exceptions import OperationalError
 
 from app.api import document_delete
 from app.config.settings import Settings
@@ -53,7 +54,12 @@ async def change_embedding_profile(
     busy = any(item.status in document_delete.BUSY_STATUSES for item in documents)
     if busy or not await embedding_profile.start_migration(db, collection_id, target.profile_id):
         raise HTTPException(status_code=409, detail=prompts.EMBEDDING_MIGRATION_BUSY)
-    migrate_embeddings_task.delay(str(collection_id))
+    try:
+        migrate_embeddings_task.delay(str(collection_id))
+    except OperationalError:
+        await embedding_profile.mark_failed_async(db, collection_id)
+        logger.warning("queue_unavailable", collection_id=str(collection_id))
+        raise HTTPException(status_code=503, detail=prompts.QUEUE_UNAVAILABLE) from None
     logger.info("embedding_migration_queued", collection_id=str(collection_id))
     return await embedding_state(db, settings, collection_id)
 

@@ -35,21 +35,10 @@ class IngestionWorker:
     def skills(self) -> list[BoundSkill]:
         """Return the skills this worker serves."""
         return [
-            BoundSkill(contracts.QUEUE_PAPERS, self.queue),
             BoundSkill(contracts.INGEST_PAPER, self.ingest_paper),
             BoundSkill(contracts.INGEST_STATUS, self.status),
             BoundSkill(contracts.RECONCILE_PAPERS, self.reconcile),
         ]
-
-    async def queue(self, task: contracts.QueueTask) -> contracts.QueueReport:
-        """Queue the papers the registry does not hold, as many as the caps allow."""
-        async with await self._discovery.open_registry() as registry:
-            allowed, room = await self._room(registry, task.collection_id)
-            papers = task.papers[:allowed]
-            queued = await registry.queue(papers, task.collection_id) if papers else []
-        trace.get_current_span().set_attribute("ingestion.queued", len(queued))
-        logger.info("papers_queued", asked=len(task.papers), queued=len(queued), room=room)
-        return contracts.QueueReport(queued=queued)
 
     async def ingest_paper(self, task: contracts.IngestPaperTask) -> contracts.IngestPaperReport:
         """Queue one paper by ID: look it up, check scope and the daily cap, then queue it."""
@@ -61,7 +50,9 @@ class IngestionWorker:
             return contracts.IngestPaperReport(
                 outcome="out_of_scope", paper=paper, note=PAPER_OUT_OF_SCOPE
             )
-        await reconcile_collection(self._peers, task.budget, task.collection_id)
+        checks = await reconcile_collection(self._peers, task.budget, task.collection_id)
+        if checks.holds(paper):
+            return contracts.IngestPaperReport(outcome="already_held", paper=paper)
         async with await self._discovery.open_registry() as registry:
             if (paper.arxiv_id, paper.version) in await registry.held(task.collection_id):
                 return contracts.IngestPaperReport(outcome="already_held", paper=paper)

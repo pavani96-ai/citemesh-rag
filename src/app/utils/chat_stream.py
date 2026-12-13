@@ -1,16 +1,25 @@
 """Chat turn helpers: prompt assembly, streamed generation, citation checks, and SSE frames."""
 
+import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
+from fastapi import HTTPException
 from llama_index.core.llms import LLM
+from pydantic import BaseModel
 
+from app.config.gemini import unusable_reply
 from app.guardrails.untrusted import model_text
+from app.observability.logs import get_logger
 from app.observability.metrics import llm_stage
+from app.rag.prompts import prompts
 from app.rag.providers.llm import make_messages
 from app.schema.models import CitedPassage, Passage
+from app.utils.answer_stream import streaming_to
+
+logger = get_logger(__name__)
 
 # Matches [1], [1][2], and [1, 2]. The group holds the comma-separated IDs.
 CITATION_PATTERN = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
@@ -185,3 +194,40 @@ async def text_stream(*pieces: str) -> AsyncIterator[str]:
     """A stream that yields the given pieces of text, in order."""
     for piece in pieces:
         yield piece
+
+
+async def answer_events(run: Callable[[], Awaitable[BaseModel]]) -> AsyncIterator[str]:
+    """Run `run`, yielding its words as `delta` events, then `done` with what it returns.
+
+    A failure is one `error` event with the status the plain route would have returned. A
+    client that goes away cancels the run.
+    """
+    frames: asyncio.Queue[str | None] = asyncio.Queue()
+
+    async def sink(text: str | None) -> None:
+        """Queue one piece of the answer."""
+        await frames.put(sse_frame("delta", {"text": text}))
+
+    async def answer() -> None:
+        """Run the question, then queue its result or failure and the end of the stream."""
+        try:
+            with streaming_to(sink):
+                result = await run()
+            await frames.put(sse_frame("done", result.model_dump(mode="json", exclude_none=True)))
+        except HTTPException as exc:
+            await frames.put(sse_frame("error", {"detail": exc.detail, "status": exc.status_code}))
+        except Exception as exc:  # the boundary: never send internals to the client
+            logger.error("answer_stream_failed", error=type(exc).__name__)
+            failure = {"detail": prompts.ANSWER_STREAM_FAILED, "status": 500}
+            if unusable_reply(exc):
+                failure = {"detail": prompts.ANSWER_CUT_OFF, "status": 502}
+            await frames.put(sse_frame("error", failure))
+        finally:
+            await frames.put(None)
+
+    task = asyncio.create_task(answer())
+    try:
+        while (frame := await frames.get()) is not None:
+            yield frame
+    finally:
+        task.cancel()

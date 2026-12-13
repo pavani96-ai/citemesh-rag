@@ -13,6 +13,7 @@ from app.config.settings import Settings
 from app.db.database import AsyncDb
 from app.db.jobs import RetryCandidate, find_retry_candidate
 from app.exception_handling.exceptions import OriginalNotStoredError
+from app.rag.prompts import prompts
 from app.rag.providers.web_fetch import LinkError, fetch_link
 from app.rag.storage import document_storage
 from app.rag.storage.chunk_store import get_async_chunk_store
@@ -51,9 +52,12 @@ def check_batch_size(files: list[UploadFile], settings: Settings) -> None:
     """Reject the whole upload request with 413 when its files together exceed the batch limit."""
     total = sum(upload.size or 0 for upload in files)
     if total > settings.max_batch_bytes:
-        limit_mb = settings.max_batch_bytes // (1024 * 1024)
-        detail = f"Upload batch is over {limit_mb} MB in total. Send fewer or smaller files."
-        raise HTTPException(status_code=413, detail=detail)
+        raise HTTPException(status_code=413, detail=batch_too_big(settings))
+
+
+def batch_too_big(settings: Settings) -> str:
+    """Return the message for an upload over the batch limit."""
+    return prompts.UPLOAD_BATCH_TOO_BIG.format(limit_mb=settings.max_batch_bytes // (1024 * 1024))
 
 
 def accepted_response(document_id: str, job_id: str, filename: str, status: str) -> IngestOut:

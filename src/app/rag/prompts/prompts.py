@@ -6,8 +6,10 @@ from app.guardrails.untrusted import QUESTION_RULE
 FORMAT_RULE = (
     "Format the answer in light Markdown: short paragraphs; a list as lines that start with "
     "'- '; '## ' section headings only when a long answer covers several parts; and **bold** "
-    "only for a few key terms or figures. Use no tables, no italics, no code blocks, and no "
-    "LaTeX or $ math. When the context gives a formula, keep it and write it in plain "
+    "only for a few key terms or figures. When the answer compares several numbers across "
+    "items, use a Markdown table: a header row, a |---| line, and one row per item, with its "
+    "citation in that row. Use no italics, no code blocks, and no LaTeX or $ math. "
+    "When the context gives a formula, keep it and write it in plain "
     "characters on its own line, like Attention(Q, K, V) = softmax(Q K^T / sqrt(d_k)) V, with "
     "^ for powers and sqrt(...) for roots. Never drop a formula that the context contains."
 )
@@ -451,8 +453,13 @@ TITLE_COMBINE_PROMPT = (
 )
 
 # Error messages returned to the user when a stage fails.
+ANSWER_CUT_OFF = "The model stopped before the answer was complete. Ask a narrower question."
 GENERATION_UNAVAILABLE = "Gemini generation is unavailable."
 SEARCH_UNAVAILABLE = "Search service unavailable."
+QUEUE_UNAVAILABLE = "The job queue is unavailable. Try again in a few minutes."
+UPLOAD_BATCH_TOO_BIG = (
+    "Upload batch is over {limit_mb} MB in total. Send fewer or smaller files."
+)
 # Progress notes chat shows while an answer is prepared (status events, never answer text), so
 # the screen is not idle until the first words arrive (owner, 2026-12-08).
 STATUS_WRITING_FROM_PASSAGES = "Found {passages} in {documents} · writing the answer"
@@ -473,8 +480,12 @@ EMBEDDING_MIGRATING = (
 )
 RATE_LIMITED = "Too many requests. Try again in {seconds} seconds."
 SAVE_FAILED = "The answer could not be saved."
+ANSWER_STREAM_FAILED = "The question could not be answered."
 STALE_INDEX = (
     "This collection was indexed with an older layout and cannot be searched. "
     "Re-ingest its documents (delete each one and upload it again), or start a new collection."
 )
 INVALID_CITED_ANSWER = "Gemini returned an invalid cited answer."
+
+# Searched and ranked once at start-up, only to open connections and load indexes.
+WARMUP_TEXT = "retrieval augmented generation"

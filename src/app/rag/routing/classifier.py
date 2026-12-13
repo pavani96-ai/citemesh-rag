@@ -97,7 +97,7 @@ async def classify_question(
         decision = _validated(response, datasets, documents, off_topic_min_confidence)
         call.finish(decision.model_dump(), *tokens, metadata={"questions": _plain(questions)})
     logger.info(
-        "question_routed", question=question, route=decision.route,
+        "question_routed", route=decision.route,
         dataset_number=decision.dataset_number, join_dataset_number=decision.join_dataset_number,
         document_number=decision.document_number,
         confidence=decision.confidence, multihop=decision.multihop,

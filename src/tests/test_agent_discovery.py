@@ -21,6 +21,7 @@ from agents.retrieval.factory import build_rag_client
 from agents.retrieval.models import DocumentOut
 from agents.supervisor.research import build_research_graph, route_after_grade, stream_research
 from agents.supervisor.schemas import ResearchDone, ResearchStatus
+from agents.supervisor.state import SuggestedPaper
 from agents.workers.contracts import (
     FIND_PAPERS,
     LIST_PAPERS,
@@ -33,6 +34,7 @@ from agents.workers.contracts import (
 from agents.workers.runtime import BoundSkill, LocalMesh
 from agents.workers.services.discovery import DiscoveryWorker
 from agents.workers.services.ingestion import IngestionWorker
+from agents.workers.services.reconcile import Reconciled, named_papers
 from app.config.settings import Settings
 
 pytestmark = pytest.mark.anyio
@@ -86,10 +88,12 @@ def test_the_search_query_keeps_only_plain_words_inside_the_categories() -> None
     """Quotes, colons, and operators from model text are dropped; no word means no query."""
     query = arxiv_search_query('Self-RAG "reflection tokens" ; cat:cs.CR', ["cs.CL", "cs.IR"])
     assert query == (
-        "(all:self-rag AND all:reflection AND all:tokens AND all:cat AND all:cs AND all:cr)"
+        "(all:self-rag AND all:reflection AND all:tokens AND all:cat)"
         " AND (cat:cs.CL OR cat:cs.IR)"
     )
     assert arxiv_search_query(" !! ", ["cs.CL"]) is None
+    stopped = arxiv_search_query("Lost in the Middle of a long context", ["cs.CL"])
+    assert stopped == "(all:lost AND all:middle AND all:long AND all:context) AND (cat:cs.CL)"
 
 
 async def test_search_asks_for_the_best_matches_and_returns_the_papers() -> None:
@@ -105,6 +109,10 @@ async def test_search_asks_for_the_best_matches_and_returns_the_papers() -> None
 
 BUDGET = Budget(tool_calls_left=20, cost_left_usd=0.5)
 LABEL = "A Paper (arXiv:2411.00002v1, https://arxiv.org/abs/2411.00002v1)"
+SUGGESTED = SuggestedPaper(
+    arxiv_id="2411.00002v1", title="A Paper",
+    url="https://arxiv.org/abs/2411.00002v1",
+)
 
 
 def listing(document_ids: list[UUID]) -> list[BoundSkill]:
@@ -140,19 +148,19 @@ async def find_papers(
     return await mesh.call(FIND_PAPERS, task)
 
 
-async def test_discover_skips_held_papers_and_queues_only_the_cap(
+async def test_discover_skips_held_papers_and_suggests_only_the_cap(
     agent_settings: Settings,
 ) -> None:
-    """Of three hits, the held one is skipped and only AGENT_MAX_NEW_PAPERS are queued."""
+    """Of three hits, the held one is skipped, AGENT_MAX_NEW_PAPERS are suggested, none queued."""
     settings = agent_settings.model_copy(update={"agent_max_new_papers": 1})
     hits = [paper("2411.00001"), paper("2411.00002"), paper("2411.00003")]
     arxiv, registry = SearchArxiv(hits), FakeRegistry({("2411.00001", 1)})
     report = await find_papers(settings, arxiv, registry)
 
-    assert [p.arxiv_id for p in registry.queued] == ["2411.00002"]
-    assert report.found == 3 and report.queued_papers == [LABEL] and registry.recorded == []
+    assert registry.queued == [] and registry.recorded == []
+    assert report.found == 3 and report.suggested == [SUGGESTED]
     assert arxiv.searches == [("crag", ["cs.CL"], settings.agent_discovery_candidates)]
-    assert report.tool_calls_used == 3 and report.cost_usd == 0.01
+    assert report.tool_calls_used == 2 and report.cost_usd == 0.01
 
 
 async def test_discover_reconciles_the_registry_with_the_documents_the_rag_lists(
@@ -166,40 +174,31 @@ async def test_discover_reconciles_the_registry_with_the_documents_the_rag_lists
     assert registry.reconciled == [ids]
 
 
-async def test_discover_queues_nothing_past_the_daily_limit(agent_settings: Settings) -> None:
-    """Papers questions already queued today use up AGENT_MAX_QUEUED_PER_DAY."""
-    settings = agent_settings.model_copy(update={"agent_max_queued_per_day": 3})
-    hits = [paper("2411.00001"), paper("2411.00002"), paper("2411.00003")]
-    registry = FakeRegistry(set(), queued_today=2)
-    await find_papers(settings, SearchArxiv(hits), registry)
-    assert [p.arxiv_id for p in registry.queued] == ["2411.00001"]
-
-    full = FakeRegistry(set(), queued_today=3)
-    report = await find_papers(settings, SearchArxiv(hits), full)
-    assert report.queued_papers == [] and full.queued == []
-
-
-async def test_discover_queues_nothing_past_the_collections_paper_cap(
+async def test_discover_skips_papers_uploaded_under_their_arxiv_id(
     agent_settings: Settings,
 ) -> None:
-    """A collection holding AGENT_MAX_PAPERS_PER_COLLECTION papers gets no more queued."""
-    settings = agent_settings.model_copy(update={"agent_max_papers_per_collection": 3})
-    hits = [paper("2411.00004"), paper("2411.00005"), paper("2411.00006")]
-    held = {("2411.00001", 1), ("2411.00002", 1)}
-    registry = FakeRegistry(held)
-    await find_papers(settings, SearchArxiv(hits), registry)
-    assert [p.arxiv_id for p in registry.queued] == ["2411.00004"]
+    """A hand-uploaded file named by arXiv ID is held; another version or a failed one is not."""
+    documents = [
+        DocumentOut(
+            document_id=uuid4(), filename=name, status=status,
+            updated_at=datetime(2026, 12, 11, tzinfo=UTC),
+        )
+        for name, status in [
+            ("2411.00001v1.pdf", "ready"), ("arxiv_2411.00002.pdf", "ready"),
+            ("2411.00003v2.pdf", "ready"), ("2411.00004v1.pdf", "failed"),
+        ]
+    ]
+    held = named_papers(documents)
+    assert [Reconciled(documents=held).holds(paper(f"2411.0000{n}")) for n in (1, 2, 3, 4)] == [
+        True, True, False, False,
+    ]
 
-    full = FakeRegistry(held | {("2411.00003", 1)})
-    report = await find_papers(settings, SearchArxiv(hits), full)
-    assert report.queued_papers == [] and full.queued == []
 
-
-async def test_a_failed_arxiv_search_queues_no_papers(agent_settings: Settings) -> None:
-    """The search error is logged, not raised, and nothing is queued."""
+async def test_a_failed_arxiv_search_suggests_nothing(agent_settings: Settings) -> None:
+    """The search error is logged, not raised, and nothing is suggested."""
     registry = FakeRegistry(set())
     report = await find_papers(agent_settings, SearchArxiv([], fails=True), registry)
-    assert report.queued_papers == [] and report.found == 0 and registry.queued == []
+    assert report.suggested == [] and report.found == 0 and registry.queued == []
 
 
 async def test_a_worker_with_no_budget_left_refuses_the_task(agent_settings: Settings) -> None:
@@ -253,11 +252,11 @@ async def steps_of(
     return steps, texts, done
 
 
-async def test_a_grade_that_asks_for_papers_queues_them_and_answers_without_waiting(
+async def test_a_grade_that_asks_for_papers_suggests_them_and_queues_nothing(
     agent_settings: Settings,
 ) -> None:
-    """Not enough and the paper is not held: it is queued, and the run answers at once with a
-    notice naming the paper on its way (no written answer, no writer call)."""
+    """Not enough and the paper is not held: it is suggested, and the run answers from what it
+    has, naming the paper and adding nothing; a refusal leaves the list alone."""
     arxiv, registry = SearchArxiv([paper("2411.00002")]), FakeRegistry(set())
     grader = ScriptedLlm(missing_grade(), ArxivQuery(query="CRAG corrective retrieval"))
     writer = ScriptedLlm(DraftAnswer(answerable=True, text="Partly [1]."))
@@ -266,14 +265,24 @@ async def test_a_grade_that_asks_for_papers_queues_them_and_answers_without_wait
     )
 
     assert steps == ["start", "retrieve", "grade", "discover"]
-    assert texts[3] == "Queued 1 new paper from arXiv for ingestion"
+    assert texts[3] == "Found 1 new paper on arXiv"
     assert arxiv.searches[0][0] == "CRAG corrective retrieval"
-    assert [p.arxiv_id for p in registry.queued] == ["2411.00002"]
-    assert done.answer.pending_papers == [LABEL]
+    assert registry.queued == []
+    assert done.answer.suggested_papers == [SUGGESTED]
     assert done.answer.limited_by == "papers"
-    assert writer.prompts == [] and done.answer.citations == []
-    assert "not in the passages" in done.answer.text
+    assert done.answer.text.startswith("Partly [1].") and len(done.answer.citations) == 1
+    assert "This answer is incomplete" in done.answer.text
+    assert "Nothing was added" in done.answer.text
     assert f"- {LABEL}" in done.answer.text.splitlines()
+
+    grader = ScriptedLlm(missing_grade(), ArxivQuery(query="CRAG"))
+    refusing = ScriptedLlm(DraftAnswer(answerable=False, text=""))
+    registry = FakeRegistry(set())
+    _, _, refused = await steps_of(
+        agent_settings, Discovery(arxiv, open_in(registry)), grader, refusing
+    )
+    assert refused.answer.citations == [] and refused.answer.suggested_papers == [SUGGESTED]
+    assert "not in the passages" in refused.answer.text
 
 
 async def test_discovery_runs_once_per_question(agent_settings: Settings) -> None:
@@ -288,7 +297,7 @@ async def test_discovery_runs_once_per_question(agent_settings: Settings) -> Non
     steps, _, done = await steps_of(settings, Discovery(arxiv, open_in(registry)), grader, writer)
 
     assert steps.count("discover") == 1 and len(arxiv.searches) == 1
-    assert done.answer.limited_by == "rewrites" and done.answer.pending_papers == []
+    assert done.answer.limited_by == "rewrites" and done.answer.suggested_papers == []
 
 
 async def test_no_new_papers_falls_back_to_a_rewrite(agent_settings: Settings) -> None:
@@ -317,11 +326,16 @@ async def test_without_discovery_a_missing_paper_is_a_rewrite(agent_settings: Se
     assert "discover" not in steps and steps[3] == "rewrite"
 
 
-def test_after_a_delegation_the_loop_answers_when_papers_were_queued() -> None:
-    """Queued papers are not searchable yet, so the run answers; none leads to a rewrite."""
+def test_after_a_delegation_the_loop_answers_when_papers_were_found() -> None:
+    """Suggested papers are not in the collection, so the run answers; none leads to a rewrite."""
     base = {"question": "q", "collection_id": COLLECTION, "trace_id": "t"}
-    queued = {**base, "pending_papers": ["A Paper"], "decision": "rewrite"}
-    none = {**base, "pending_papers": [], "decision": "rewrite"}
+    queued = {**base, "suggested_papers": [SUGGESTED], "decision": "rewrite"}
+    none = {**base, "suggested_papers": [], "decision": "rewrite"}
     assert route_after_grade(queued, 2) == "synthesize"
     assert route_after_grade(none, 2) == "rewrite"
     assert route_after_grade({**none, "rewrites": 2}, 2) == "synthesize"
+
+
+def test_ten_papers_are_suggested_by_default(agent_settings: Settings) -> None:
+    """The paper asked about ranked 6th on arXiv, so a list of five left it out."""
+    assert agent_settings.agent_max_new_papers == 10

@@ -19,6 +19,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.config.settings import Settings
+from app.config.typesafe import open_decision_client
 from app.db.collections import ready_documents
 from app.db.database import AsyncDb
 from app.guardrails.refusals import QUESTION_REFUSAL
@@ -27,7 +28,6 @@ from app.observability.metrics import record_query_route
 from app.observability.tracing import timed_stage
 from app.rag.prompts import prompts
 from app.rag.providers.embedder import Embedder
-from app.rag.providers.typesafe import open_decision_client
 from app.rag.routing import classifier
 from app.rag.routing.datasets import list_datasets
 from app.rag.routing.rewriter import catalog_text
@@ -36,6 +36,7 @@ from app.rag.services import multistep_pipeline, summary_pipeline
 from app.rag.services.hybrid_pipeline import answer_documents
 from app.rag.services.sql_pipeline import answer_table
 from app.schema import models
+from app.utils.answer_stream import streaming_to
 from app.utils.chat_stream import ChatStatus, raise_in_stream, text_stream
 
 logger = get_logger(__name__)
@@ -149,10 +150,11 @@ async def answer_routed(
     documents = await ready_documents(db, collection_id)
     decision = await _decide(settings, body.query, datasets, documents)
     body = body.model_copy(update=search_options(decision, documents, body.query))
-    answer = await _routed_answer(
-        db, embedder, collection_id, body, decision, datasets, documents, settings,
-        include_contexts,
-    )
+    with streaming_to(None):  # only document search writes words worth showing as they come
+        answer = await _routed_answer(
+            db, embedder, collection_id, body, decision, datasets, documents, settings,
+            include_contexts,
+        )
     if answer is not None:
         return answer.model_copy(update={"route": decision.route})
     answer = await answer_documents(db, embedder, collection_id, body, include_contexts, settings)

@@ -20,6 +20,24 @@ class ExistingDocument:
     filename: str
 
 
+# Marks an outbox row sent, once.
+MARK_PUBLISHED = (
+    "UPDATE outbox SET published_at = now() WHERE job_id = %s AND published_at IS NULL"
+)
+
+
+@dataclass(frozen=True)
+class PendingJob:
+    """An index job that never reached the queue, with what the task needs."""
+
+    job_id: str
+    document_id: str
+    collection_id: str
+    workspace_id: str
+    filename: str
+    storage_key: str
+
+
 @dataclass(frozen=True)
 class RetryCandidate:
     """A document in a collection and the fields the queue needs to index it again."""
@@ -114,10 +132,31 @@ async def _insert_job_and_outbox(
 
 async def mark_published(db: AsyncDb, job_id: str) -> None:
     """Record that the queue accepted the job."""
-    await db.execute(
-        "UPDATE outbox SET published_at = now() WHERE job_id = %s AND published_at IS NULL",
-        (job_id,),
+    await db.execute(MARK_PUBLISHED, (job_id,))
+
+
+def unpublished_index_jobs(db: Db, grace_s: int, limit: int) -> list[PendingJob]:
+    """Return queued index jobs, oldest first, that the queue never accepted."""
+    rows = db.query(
+        """
+        SELECT j.id AS job_id, d.id AS document_id, d.collection_id, d.workspace_id, d.filename,
+               d.storage_key
+        FROM outbox o
+        JOIN jobs j ON j.id = o.job_id
+        JOIN documents d ON d.id = j.document_id
+        WHERE o.published_at IS NULL AND o.topic = 'ingestion.index_document'
+          AND j.status = 'queued' AND d.status = 'queued'
+          AND o.created_at < now() - make_interval(secs => %s)
+        ORDER BY o.id LIMIT %s
+        """,
+        (grace_s, limit),
     )
+    return [PendingJob(**{name: str(value) for name, value in row.items()}) for row in rows]
+
+
+def mark_published_sync(db: Db, job_id: str) -> None:
+    """The worker's mark_published, for the jobs it sends again."""
+    db.execute(MARK_PUBLISHED, (job_id,))
 
 
 def set_status(db: Db, job_id: str, document_id: str, status: str) -> None:

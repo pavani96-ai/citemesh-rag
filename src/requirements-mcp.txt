@@ -1,7 +1,7 @@
 # Local MCP server (app/mcp): an HTTP client of the API, so it needs no database or model stack.
-# The official SDK's FastMCP; fastmcp 4.x conflicts with fastapi 0.115.6, mcp 1.27.2 does not.
-mcp==1.27.2
+# The official SDK's FastMCP, not the separate fastmcp package.
+mcp==1.30.0
 httpx==0.28.1
-pydantic-settings==2.14.0
+pydantic-settings==2.14.2
 # app/schema/models.py imports TypeSafe's response types (the router's typed answers).
 typesafe-sdk==0.7.6

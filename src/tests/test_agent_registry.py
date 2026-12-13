@@ -6,6 +6,7 @@ from uuid import UUID
 import pytest
 
 from agents.llm.prompts import HELD_STATUSES, QUEUE_TASK_NAME, SET_ROLE, TASK_NAME
+from agents.papers import scheduler
 from agents.papers.arxiv.models import ArxivPaper
 from agents.papers.registry import PaperRegistry, not_ingested
 from agents.papers.scheduler import count_by_status, create_scheduler
@@ -164,3 +165,20 @@ def test_the_queue_task_runs_on_every_poll_and_expires_when_missed(
     assert entry["task"] == QUEUE_TASK_NAME
     assert app.conf.task_default_queue == "agents"  # not the RAG worker's queue
     assert entry["schedule"] == 30.0 and entry["options"] == {"expires": 30.0}
+
+
+def test_the_task_child_starts_metrics_and_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pool child that runs the tasks starts metrics, usage logging, and Langfuse."""
+    started: list[str] = []
+    monkeypatch.setattr(scheduler, "setup_metrics", lambda name: started.append(name))
+    monkeypatch.setattr(scheduler, "install_usage_logging", lambda: started.append("usage"))
+    monkeypatch.setattr(
+        scheduler.tracing, "configure_langfuse", lambda settings: started.append("langfuse")
+    )
+    scheduler.start_child_telemetry()
+    assert started == ["agents-scheduler", "usage", "langfuse"]
+
+
+def test_an_empty_collection_id_reads_as_none() -> None:
+    """Compose passes RAG_COLLECTION_ID empty when it is unset; that is no collection."""
+    assert Settings(_env_file=None, RAG_COLLECTION_ID="").rag_collection_id is None

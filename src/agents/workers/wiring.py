@@ -49,7 +49,8 @@ def build_local_mesh(
     """Return a mesh whose five workers run in this process (no discovery: no Discovery worker)."""
     mesh = LocalMesh()
     mesh.register(RetrievalWorker(rag).skills())
-    mesh.register(GraderWorker(models.grader, settings, mesh if discovery else None).skills())
+    peers = mesh if discovery else None
+    mesh.register(GraderWorker(models.grader, settings, peers, models.judge).skills())
     mesh.register(SynthesizerWorker(models.writer, settings).skills())
     if discovery is not None:
         mesh.register(DiscoveryWorker(discovery, models.grader, settings, mesh).skills())
@@ -76,7 +77,8 @@ def build_worker(name: str, settings: Settings) -> tuple[list[BoundSkill], list[
         rag = build_rag_client(settings)
         return RetrievalWorker(rag).skills(), [rag.aclose]
     if name == GRADER:
-        grader = GraderWorker(build_models(settings).grader, settings, A2aPeers(settings))
+        models = build_models(settings)
+        grader = GraderWorker(models.grader, settings, A2aPeers(settings), models.judge)
         return grader.skills(), []
     if name == SYNTHESIZER:
         return SynthesizerWorker(build_models(settings).writer, settings).skills(), []

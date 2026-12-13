@@ -13,6 +13,7 @@ import psycopg
 from fastapi import HTTPException
 from llama_index.core.llms import LLM
 
+from app.config.gemini import unusable_reply
 from app.config.settings import Settings
 from app.db import conversations
 from app.db.database import AsyncDb, connect_async_db
@@ -128,6 +129,9 @@ async def turn_events(
     except GENERATION_ERRORS as caught:
         metrics.record_provider_error("gemini", caught)
         yield chat_stream.sse_frame("error", {"detail": prompts.GENERATION_UNAVAILABLE})
+        return
+    except (RuntimeError, ValueError) as caught:
+        yield _cut_off_frame(caught)
         return
     first_token_ms = clock.elapsed_ms("first_token")
     logger.info(
@@ -315,6 +319,14 @@ async def chat_events(
     )
 
 
+def _cut_off_frame(error: Exception) -> str:
+    """Return the error event for a reply Gemini did not finish; raise any other error."""
+    if unusable_reply(error) is None:
+        raise error
+    logger.warning("model_reply_unusable", stage="chat_answer", reason=unusable_reply(error))
+    return chat_stream.sse_frame("error", {"detail": prompts.ANSWER_CUT_OFF})
+
+
 def _with_standalone(question: str, standalone: str) -> str:
     """Return the question, followed by its rewritten form when the rewrite changed it."""
     if standalone == question:
@@ -357,6 +369,9 @@ async def _routed_turn_events(
         return
     except HTTPException as caught:  # a failed table query, plan, or summary: no fallback
         yield chat_stream.sse_frame("error", {"detail": caught.detail})
+        return
+    except (RuntimeError, ValueError) as caught:
+        yield _cut_off_frame(caught)
         return
     first_token_ms = clock.elapsed_ms("first_token")
     logger.info(

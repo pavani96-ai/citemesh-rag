@@ -13,6 +13,7 @@ from app.api.main import app
 from app.config.settings import get_settings
 from app.db import collections as collection_db
 from app.db import document_removal
+from app.db.connection import get_db
 from app.db.jobs import RetryCandidate
 from app.rag.storage.document_storage import LocalStorage
 from app.schema import models
@@ -26,7 +27,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(
         auth, "collection_membership", aresult(lambda conn, cid, uid: (str(uuid4()), "owner"))
     )
-    app.dependency_overrides[routes.get_db] = lambda: None
+    app.dependency_overrides[get_db] = lambda: None
     app.dependency_overrides[routes.get_storage] = lambda: LocalStorage(tmp_path)
     yield TestClient(app)
     app.dependency_overrides.clear()

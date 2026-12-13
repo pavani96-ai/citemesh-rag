@@ -5,7 +5,7 @@ answer_pipeline.py and upload_pipeline.py, and data access lives in app/db/.
 """
 
 import mimetypes
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import contextmanager
 from uuid import UUID
 
@@ -26,8 +26,8 @@ from app.config.settings import Settings, get_settings
 from app.db import collections as collection_db
 from app.db import conversations
 from app.db.collections import insert_collection, list_collections, list_documents
-from app.db.connection import get_db
-from app.db.database import AsyncDb
+from app.db.connection import DB
+from app.db.database import AsyncDb, connect_async_db
 from app.db.jobs import job_status
 from app.exception_handling.exceptions import StorageError
 from app.guardrails.rails import answer_refused
@@ -40,7 +40,7 @@ from app.rag.routing.rewriter import rewrite_question
 from app.rag.services.hybrid_pipeline import search_reranked
 from app.rag.storage.document_storage import ObjectStorage, get_storage
 from app.schema import models
-from app.utils.chat_stream import text_stream
+from app.utils.chat_stream import answer_events, text_stream
 
 logger = get_logger(__name__)
 
@@ -63,7 +63,7 @@ async def me(user_id: UUID = Depends(auth.current_user_id)) -> dict[str, UUID]:
     "/workspaces/{workspace_id}/collections", status_code=201, response_model=models.CollectionOut
 )
 async def create_collection(
-    workspace_id: UUID, body: models.CollectionIn, db: AsyncDb = Depends(get_db),
+    workspace_id: UUID, body: models.CollectionIn, db: AsyncDb = DB,
     user_id: UUID = Depends(auth.current_user_id),
 ) -> dict:
     """Create a collection in the workspace. Owners and editors only."""
@@ -73,7 +73,7 @@ async def create_collection(
 
 @router.get("/workspaces/{workspace_id}/collections", response_model=list[models.CollectionOut])
 async def list_workspace_collections(
-    workspace_id: UUID, db: AsyncDb = Depends(get_db),
+    workspace_id: UUID, db: AsyncDb = DB,
     user_id: UUID = Depends(auth.current_user_id),
 ) -> list[dict]:
     """List the workspace's collections, newest first. Any workspace member may read."""
@@ -90,17 +90,18 @@ def _found(collection: dict | None) -> dict:
 
 @router.get("/collections/{collection_id}", response_model=models.CollectionOut)
 async def get_one_collection(
-    collection_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, db: AsyncDb = DB,
     user_id: UUID = Depends(auth.current_user_id),
 ) -> dict:
-    """Return one collection, so QueryMesh can check its research flag."""
-    await auth.authorize_collection(db, collection_id, user_id)
-    return _found(await collection_db.get_collection(db, collection_id))
+    """Return one collection, so QueryMesh can check its research flag and the caller's rights."""
+    can_edit = await auth.can_edit_collection(db, collection_id, user_id)
+    found = _found(await collection_db.get_collection(db, collection_id))
+    return {**found, "can_edit": can_edit}
 
 
 @router.delete("/collections/{collection_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_collection(
-    collection_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, db: AsyncDb = DB,
     storage: ObjectStorage = Depends(get_storage), settings: Settings = Depends(get_settings),
     user_id: UUID = Depends(auth.current_user_id),
 ) -> Response:
@@ -114,7 +115,7 @@ async def remove_collection(
     "/collections/{collection_id}/embedding-profile", response_model=models.EmbeddingProfileOut
 )
 async def get_embedding_profile(
-    collection_id: UUID, db: AsyncDb = Depends(get_db), settings: Settings = Depends(get_settings),
+    collection_id: UUID, db: AsyncDb = DB, settings: Settings = Depends(get_settings),
     user_id: UUID = Depends(auth.current_user_id),
 ) -> models.EmbeddingProfileOut:
     """Return the collection's embedding model and the progress of a change to another."""
@@ -127,7 +128,7 @@ async def get_embedding_profile(
     response_model=models.EmbeddingProfileOut,
 )
 async def change_embedding_profile(
-    collection_id: UUID, body: models.EmbeddingProfileIn, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, body: models.EmbeddingProfileIn, db: AsyncDb = DB,
     settings: Settings = Depends(get_settings), user_id: UUID = Depends(auth.current_user_id),
 ) -> models.EmbeddingProfileOut:
     """Rebuild the collection's vectors with another embedding model in the background."""
@@ -139,12 +140,13 @@ async def change_embedding_profile(
 
 @router.put("/collections/{collection_id}/research", response_model=models.CollectionOut)
 async def set_research(
-    collection_id: UUID, body: models.CollectionResearchIn, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, body: models.CollectionResearchIn, db: AsyncDb = DB,
     user_id: UUID = Depends(auth.current_user_id),
 ) -> dict:
     """Turn the collection's research flag on or off. Owners and editors only."""
     await auth.authorize_collection(db, collection_id, user_id, write=True)
-    return _found(await collection_db.set_collection_research(db, collection_id, body.research))
+    found = _found(await collection_db.set_collection_research(db, collection_id, body.research))
+    return {**found, "can_edit": True}
 
 
 @router.post(
@@ -152,7 +154,7 @@ async def set_research(
     dependencies=[Depends(rate_limit.limit_uploads)],
 )
 async def upload_files(
-    collection_id: UUID, files: list[UploadFile], db: AsyncDb = Depends(get_db),
+    collection_id: UUID, files: list[UploadFile], db: AsyncDb = DB,
     storage: ObjectStorage = Depends(get_storage), settings: Settings = Depends(get_settings),
     user_id: UUID = Depends(auth.current_user_id),
 ) -> list[models.UploadResult]:
@@ -170,7 +172,7 @@ async def upload_files(
     dependencies=[Depends(rate_limit.limit_uploads)],
 )
 async def upload_link(
-    collection_id: UUID, body: models.LinkUpload, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, body: models.LinkUpload, db: AsyncDb = DB,
     storage: ObjectStorage = Depends(get_storage), settings: Settings = Depends(get_settings),
     user_id: UUID = Depends(auth.current_user_id),
 ) -> models.UploadResult:
@@ -184,7 +186,7 @@ async def upload_link(
     response_model=list[models.IngestOut], dependencies=[Depends(rate_limit.limit_uploads)],
 )
 async def ingest_documents(
-    collection_id: UUID, body: models.IngestIn, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, body: models.IngestIn, db: AsyncDb = DB,
     storage: ObjectStorage = Depends(get_storage), settings: Settings = Depends(get_settings),
     user_id: UUID = Depends(auth.current_user_id),
 ) -> list[models.IngestOut]:
@@ -204,7 +206,7 @@ async def ingest_documents(
     dependencies=[Depends(rate_limit.limit_uploads)],
 )
 async def retry_document(
-    collection_id: UUID, document_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, document_id: UUID, db: AsyncDb = DB,
     settings: Settings = Depends(get_settings), user_id: UUID = Depends(auth.current_user_id),
 ) -> models.IngestOut:
     """Queue a failed document, or one with no searchable text, for indexing again."""
@@ -219,7 +221,7 @@ async def retry_document(
     dependencies=[Depends(rate_limit.limit_uploads)],
 )
 async def reingest_document(
-    collection_id: UUID, document_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, document_id: UUID, db: AsyncDb = DB,
     settings: Settings = Depends(get_settings), user_id: UUID = Depends(auth.current_user_id),
 ) -> models.IngestOut:
     """Index a stored document again from its original, replacing its chunks and tables."""
@@ -232,7 +234,7 @@ async def reingest_document(
     "/collections/{collection_id}/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT
 )
 async def remove_document(
-    collection_id: UUID, document_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, document_id: UUID, db: AsyncDb = DB,
     storage: ObjectStorage = Depends(get_storage), settings: Settings = Depends(get_settings),
     user_id: UUID = Depends(auth.current_user_id),
 ) -> Response:
@@ -244,7 +246,7 @@ async def remove_document(
 
 @router.get("/collections/{collection_id}/documents", response_model=list[models.DocumentOut])
 async def get_documents(
-    collection_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, db: AsyncDb = DB,
     user_id: UUID = Depends(auth.current_user_id),
 ) -> list[models.DocumentOut]:
     """List the collection's documents with their indexing status, for the documents panel."""
@@ -266,7 +268,7 @@ def _check_batch_size(body: models.IngestIn, settings: Settings) -> None:
     dependencies=[Depends(rate_limit.limit_questions)],
 )
 async def search_collection(
-    collection_id: UUID, body: models.SearchIn, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, body: models.SearchIn, db: AsyncDb = DB,
     embedder: Embedder = Depends(get_embedder), settings: Settings = Depends(get_settings),
     user_id: UUID = Depends(auth.current_user_id),
 ) -> list[models.Passage]:
@@ -287,7 +289,7 @@ async def search_collection(
     response_model_exclude_none=True, dependencies=[Depends(rate_limit.limit_questions)],
 )
 async def ask_collection(
-    collection_id: UUID, body: models.AskIn, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, body: models.AskIn, db: AsyncDb = DB,
     embedder: Embedder = Depends(get_embedder), include_contexts: bool = False,
     include_sql: bool = False, settings: Settings = Depends(get_settings),
     user_id: UUID = Depends(auth.current_user_id),
@@ -333,6 +335,50 @@ async def ask_collection(
     return answer.model_copy(update={"standalone_question": question})
 
 
+@router.post(
+    "/collections/{collection_id}/ask/stream", dependencies=[Depends(rate_limit.limit_questions)],
+)
+async def ask_stream(
+    collection_id: UUID, body: models.AskIn, db: AsyncDb = DB,
+    embedder: Embedder = Depends(get_embedder), settings: Settings = Depends(get_settings),
+    user_id: UUID = Depends(auth.current_user_id),
+) -> StreamingResponse:
+    """Answer as /ask does, sending the words of a document answer as they are written.
+
+    Events: `delta` (text; null discards what was sent), then `done` (the /ask response, which
+    replaces the words: its citations and the answer check run after writing) or `error`.
+    """
+    await auth.authorize_collection(db, collection_id, user_id)
+
+    async def run() -> models.Answer:
+        """Run /ask on a database connection that lasts as long as the stream."""
+        async with connect_async_db(settings.database_url) as own:
+            return await ask_collection(
+                collection_id, body, own, embedder, False, False, settings, user_id
+            )
+
+    frames = answer_events(run)
+    first = await anext(frames)
+    event, data = _final_frame(first)
+    if event == "error":  # nothing was written yet: answer with the status, as /ask does
+        await frames.aclose()
+        raise HTTPException(status_code=data["status"], detail=data["detail"])
+    return StreamingResponse(
+        _resumed(first, frames), media_type="text/event-stream",
+        headers={"cache-control": "no-cache"},
+    )
+
+
+async def _resumed(first: str, rest: AsyncGenerator[str]) -> AsyncIterator[str]:
+    """Yield the frame already read, then the rest; a client that goes away closes them."""
+    try:
+        yield first
+        async for frame in rest:
+            yield frame
+    finally:
+        await rest.aclose()
+
+
 def _small_talk_answer(trace: tracing.RequestTrace, reply: str) -> models.Answer:
     """Answer a greeting, thanks, or goodbye politely: no rail, rewrite, router, or search."""
     logger.info("question_small_talk")
@@ -355,7 +401,7 @@ async def _checked_answer(
     dependencies=[Depends(rate_limit.limit_questions)],
 )
 async def chat_stream(
-    collection_id: UUID, body: models.ChatIn, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, body: models.ChatIn, db: AsyncDb = DB,
     embedder: Embedder = Depends(get_embedder), settings: Settings = Depends(get_settings),
     user_id: UUID = Depends(auth.current_user_id),
 ) -> StreamingResponse:
@@ -494,7 +540,7 @@ def _ended_on_error(trace: tracing.RequestTrace) -> Iterator[None]:
     "/collections/{collection_id}/conversations", response_model=list[models.ConversationOut]
 )
 async def list_collection_conversations(
-    collection_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, db: AsyncDb = DB,
     user_id: UUID = Depends(auth.current_user_id),
 ) -> list[dict]:
     """List the signed-in user's conversations in the collection, newest first."""
@@ -507,7 +553,7 @@ async def list_collection_conversations(
     response_model=models.ConversationDetail,
 )
 async def get_collection_conversation(
-    collection_id: UUID, conversation_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, conversation_id: UUID, db: AsyncDb = DB,
     user_id: UUID = Depends(auth.current_user_id),
 ) -> dict:
     """Return one conversation with its messages and their citations."""
@@ -527,7 +573,7 @@ async def get_collection_conversation(
     status_code=204,
 )
 async def delete_collection_conversation(
-    collection_id: UUID, conversation_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, conversation_id: UUID, db: AsyncDb = DB,
     user_id: UUID = Depends(auth.current_user_id),
 ) -> Response:
     """Delete one of the user's conversations with its messages. Unknown IDs return 404."""
@@ -549,7 +595,7 @@ def original_response(key: str, data: bytes) -> Response:
 
 @router.get("/collections/{collection_id}/documents/{document_id}/original")
 async def document_original(
-    collection_id: UUID, document_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, document_id: UUID, db: AsyncDb = DB,
     storage: ObjectStorage = Depends(get_storage), user_id: UUID = Depends(auth.current_user_id),
 ) -> Response:
     """Return the stored original so the source viewer can open it."""
@@ -566,7 +612,7 @@ async def document_original(
 
 @router.get("/collections/{collection_id}/jobs/{job_id}", response_model=models.JobOut)
 async def get_job(
-    collection_id: UUID, job_id: UUID, db: AsyncDb = Depends(get_db),
+    collection_id: UUID, job_id: UUID, db: AsyncDb = DB,
     user_id: UUID = Depends(auth.current_user_id),
 ) -> dict:
     """Return the status of one ingest job in the collection, for the upload page to poll."""

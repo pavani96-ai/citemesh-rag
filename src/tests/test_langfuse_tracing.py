@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from async_fakes import collect
 from langfuse import Langfuse
+from opentelemetry import trace as otel_trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
@@ -150,3 +151,19 @@ def test_agent_spans_are_exported_and_typed() -> None:
     assert worker.attributes[tracing.OBSERVATION_TYPE] == "agent"
     assert node.attributes[tracing.OBSERVATION_TYPE] == "chain"
     assert other.attributes == {}
+
+
+async def test_a_request_that_joined_a_trace_nests_under_the_callers_span(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """The root sits in the caller's trace, under the caller's span, without renaming it."""
+    remote = otel_trace.SpanContext(
+        int("c" * 32, 16), int("d" * 16, 16), True, otel_trace.TraceFlags(1)
+    )
+    caller = otel_trace.set_span_in_context(otel_trace.NonRecordingSpan(remote))
+    with TracerProvider().get_tracer("app.api").start_as_current_span("HTTP POST", context=caller):
+        request = start_request_trace("search", "q", user_id="u", session_id=None, metadata={})
+    request.end([])
+    root = _spans(exporter)["search"]
+    assert (root.context.trace_id, root.parent.span_id) == (remote.trace_id, remote.span_id)
+    assert "langfuse.trace.name" not in root.attributes

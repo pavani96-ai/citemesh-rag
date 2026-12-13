@@ -113,7 +113,7 @@ ask:
 	@$(COMPOSE) run --rm --no-deps -T agents "$$Q" --collection-id "$$COLLECTION_ID"
 
 # Agent eval (milestone 3): the fixed question set in evals/agent/questions.json, one mode at a
-# time (direct, loop, or discovery; discovery adds papers, so run it last). Writes
+# time (direct, loop, or discovery). Writes
 # evals/agent/report-$(AGENT_RUN)-$(MODE).json; grade it by hand, then summarize with
 # `python -m agents.evaluation.eval_report`. Real models: run it in a subagent, not in the main session.
 # Example: make agent-eval MODE=loop AGENT_RUN=20261210 COLLECTION_ID=<uuid>
@@ -126,10 +126,21 @@ agent-eval:
 		-m agents.evaluation.eval_cli /evals/agent/questions.json --mode $(MODE) --collection-id "$$COLLECTION_ID" $(AGENT_ARGS) \
 		> evals/agent/report-$(AGENT_RUN)-$(MODE).json
 
-# Start the QueryMesh gateway (http://127.0.0.1:8100) and its workers for the web app's Research
+# Watch questions run through the gateway, live, stopping at the first problem. Needs
+# `make research-up`. Writes evals/agent/report-$(AGENT_RUN)-live.json. Real models.
+# Example: make agent-e2e COLLECTION_ID=<uuid> AGENT_ARGS="--kind lookup"
+agent-e2e:
+	@test -n "$$COLLECTION_ID" || { echo 'Usage: make agent-e2e COLLECTION_ID=<uuid> [AGENT_RUN=name] [AGENT_ARGS="--kind lookup --ids L01"]' >&2; exit 2; }
+	@$(COMPOSE) build --quiet agents >&2
+	@$(COMPOSE) run --rm --no-deps -T --user $$(id -u) -v $(CURDIR)/evals/agent:/evals/agent --entrypoint python agents \
+		-m agents.evaluation.live_cli /evals/agent/questions.json --collection-id "$$COLLECTION_ID" \
+		--out /evals/agent/report-$(AGENT_RUN)-live.json $(AGENT_ARGS)
+
+# Start the QueryMesh gateway (http://127.0.0.1:8100), its workers, and the arXiv beat (which
+# ingests queued papers) for the web app's Research
 # mode. `make up` runs this last (owner, 2026-12-11); run it alone to rebuild just the gateway.
 research-up:
-	$(COMPOSE) --profile agents up -d --build gateway
+	$(COMPOSE) --profile agents up -d --build gateway arxiv-daily
 
 # Fetch recent arXiv papers and ingest them into a collection through the running API:
 # make ingest COLLECTION_ID=<uuid> [INGEST_ARGS="--category cs.CL --days 7 --limit 5"]

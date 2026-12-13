@@ -7,23 +7,26 @@ the worker and timed out is not, since a model call is not free to repeat.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
+from mcp.shared.session import ProgressFnT
 from opentelemetry import trace
 
 from agents.exceptions import WorkerError
 from agents.middleware.retry import Sleep, retry_unreached
 from agents.retrieval.auth import current_user_token
 from agents.workers.contracts import Report, SkillSpec, Task
-from agents.workers.directory import worker_url
+from agents.workers.directory import WORKER_NAMES, worker_url
 from agents.workers.runtime import raise_failure
 from agents.workers.transport import common
 from app.config.settings import Settings
 from app.observability.logs import get_logger
+from app.utils.answer_stream import delta_sink
 
 logger = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -56,13 +59,40 @@ class RemoteMesh:
             raise_failure(report.error)
         return report
 
+    async def warm(self) -> None:
+        """Open one session with each worker at start-up, so the first question does not pay
+        for loading the MCP client and server code. Sessions are not kept. Never raises."""
+        await asyncio.gather(*(self._greet(worker) for worker in WORKER_NAMES))
+
+    async def _greet(self, worker: str) -> None:
+        """List one worker's tools, trying again while it is still starting."""
+        try:
+            await retry_unreached(
+                lambda: self._in_session(worker, ClientSession.list_tools), self._retry,
+                self._sleep, service=worker, operation="warm_up",
+            )
+        except WorkerError as exc:
+            logger.warning("worker_warmup_failed", worker=worker, error=type(exc).__name__)
+
     async def _call_tool[T: Task, R: Report](self, spec: SkillSpec[T, R], task: T) -> R:
-        """Open a session, call the tool once, and validate the report."""
+        """Call the tool once in its own session and validate the report."""
+        result = await self._in_session(spec.worker, lambda session: session.call_tool(
+            spec.name, {"task": task.model_dump(mode="json")},
+            progress_callback=_forward_words(),
+        ))
+        if result.isError or result.structuredContent is None:
+            raise WorkerError(common.REFUSED.format(worker=spec.worker, skill=spec.name))
+        return spec.report.model_validate(result.structuredContent)
+
+    async def _in_session[R](
+        self, worker: str, use: Callable[[ClientSession], Awaitable[R]]
+    ) -> R:
+        """Open a session with the worker, run `use` on it, and close it."""
         seconds = self._settings.agent_worker_timeout_seconds
         headers = common.trace_headers()
         if token := current_user_token():
             headers["Authorization"] = common.BEARER.format(token=token)
-        url = f"{worker_url(self._settings, spec.worker)}/mcp/"
+        url = f"{worker_url(self._settings, worker)}/mcp/"
         client = httpx.AsyncClient(
             headers=headers, timeout=common.timeout_for(seconds, self._settings),
             transport=self._transport, follow_redirects=True,
@@ -73,15 +103,23 @@ class RemoteMesh:
                     read, write, read_timeout_seconds=timedelta(seconds=seconds)
                 ) as session:
                     await session.initialize()
-                    result = await session.call_tool(
-                        spec.name, {"task": task.model_dump(mode="json")}
-                    )
+                    return await use(session)
         except (httpx.HTTPError, McpError, OSError, TimeoutError, ExceptionGroup) as exc:
-            logger.warning("worker_call_failed", worker=spec.worker, error=type(exc).__name__)
-            raise common.unreachable(spec.worker, exc) from exc
-        if result.isError or result.structuredContent is None:
-            raise WorkerError(common.REFUSED.format(worker=spec.worker, skill=spec.name))
-        return spec.report.model_validate(result.structuredContent)
+            logger.warning("worker_call_failed", worker=worker, error=type(exc).__name__)
+            raise common.unreachable(worker, exc) from exc
 
     async def aclose(self) -> None:
         """Close nothing: each call opens and closes its own session."""
+
+
+def _forward_words() -> ProgressFnT | None:
+    """Pass the worker's progress messages to whoever wants this call's words, if anyone."""
+    sink = delta_sink()
+    if sink is None:
+        return None
+
+    async def forward(progress: float, total: float | None, message: str | None) -> None:
+        """Hand one message on."""
+        await sink(message)
+
+    return forward

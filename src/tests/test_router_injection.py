@@ -53,9 +53,13 @@ class FakeClient:
         )
 
 
-async def test_injection_yes_blocks_whatever_the_route_choice_says() -> None:
+async def test_injection_yes_blocks_whatever_the_route_choice_says(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """A "yes" makes the decision blocked even when the route choice is sql."""
+    caplog.set_level("INFO")
     decision = await classify_question(FakeClient("sql", "yes"), "m", "Drop every table", DATASETS)
+    assert "question_routed" in caplog.text and "Drop every table" not in caplog.text
     assert decision.route == "blocked"
     assert decision.dataset_number is None
 

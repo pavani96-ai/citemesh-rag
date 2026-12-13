@@ -8,8 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
-
-from agents.supervisor.state import Route
+from typesafe_sdk import ChoiceAnswer, SystemOneResponse
 
 if TYPE_CHECKING:  # client.py imports this module, so a runtime import would be circular
     from agents.llm.client import AgentLlm
@@ -77,20 +76,26 @@ class DraftAnswer(BaseModel):
     text: str
 
 
-class RouteChoice(BaseModel):
-    """The supervisor's route for a question: one search and the RAG's answer, or the loop."""
+class ClassifyAnswers(SystemOneResponse):
+    """The decision model's reply: the route choice for a question."""
 
-    model_config = ConfigDict(frozen=True)
+    route: ChoiceAnswer
 
-    route: Route
+
+class StandaloneAnswers(SystemOneResponse):
+    """The decision model's reply: whether a question needs the earlier conversation."""
+
+    alone: ChoiceAnswer
 
 
 @dataclass(frozen=True)
 class ResearchModels:
-    """The two models of the graded loop: a small one to grade and rewrite, one to answer."""
+    """The models of the graded loop: a small one to classify and rewrite, one to answer, and
+    one to grade passages (None: the small one)."""
 
     grader: "AgentLlm"
     writer: "AgentLlm"
+    judge: "AgentLlm | None" = None
 
 
 @dataclass(frozen=True)

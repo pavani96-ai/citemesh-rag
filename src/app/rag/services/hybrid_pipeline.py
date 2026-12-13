@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from uuid import UUID
 
 from fastapi import HTTPException
-from llama_index.core.base.llms.types import ChatResponse
+from llama_index.core.base.llms.types import ChatMessage, ChatResponse, MessageRole
 from llama_index.core.llms import LLM
 from neo4j.exceptions import DriverError, Neo4jError
 from pydantic import ValidationError
@@ -35,8 +35,10 @@ from app.rag.routing.catalog import files_line, no_evidence_text
 from app.rag.services import sufficiency
 from app.rag.storage.chunk_store import get_async_chunk_store
 from app.schema import models
+from app.utils.answer_stream import delta_sink, read_streamed
 from app.utils.chat_stream import stream_answer, strip_citation_markers
 from app.utils.concurrency import gather_all
+from app.utils.retry import retryable
 
 logger = get_logger(__name__)
 
@@ -212,12 +214,9 @@ async def _call_structured_llm(
     """Send the question and passages to Gemini with a JSON response schema."""
     try:
         with llm_stage("answer"):
-            response = await _answer_llm(settings).achat(
+            response = await _answer_reply(
+                _answer_llm(settings),
                 make_messages(instruction, _question_payload(question, sources)),
-                generation_config={
-                    "response_mime_type": "application/json",
-                    "response_schema": models.GeneratedAnswer,
-                },
             )
     except GENERATION_ERRORS as exc:
         cause = exc.__cause__ or exc
@@ -228,6 +227,26 @@ async def _call_structured_llm(
         record_provider_error("gemini", cause)
         raise HTTPException(status_code=503, detail=prompts.GENERATION_UNAVAILABLE) from exc
     return response
+
+
+async def _answer_reply(llm: LLM, messages: list) -> ChatResponse:
+    """Call the answer model, sending the words to whoever is listening (/ask/stream).
+
+    A stream that fails for a passing reason is discarded and the answer asked for once more.
+    """
+    config = {
+        "response_mime_type": "application/json", "response_schema": models.GeneratedAnswer
+    }
+    if sink := delta_sink():
+        try:
+            text, _ = await read_streamed(llm, messages, config, "answer", sink)
+            return ChatResponse(message=ChatMessage(role=MessageRole.ASSISTANT, content=text))
+        except Exception as exc:
+            if not retryable(exc):
+                raise
+            logger.warning("model_stream_failed", stage="answer", error=type(exc).__name__)
+            await sink(None)
+    return await llm.achat(messages, generation_config=config)
 
 
 def _question_payload(question: str, sources: list[models.CitedPassage]) -> str:

@@ -45,6 +45,7 @@ class CollectionOut(BaseModel):
     workspace_id: UUID
     title: str
     research: bool
+    can_edit: bool = False  # the caller's role may add to or change the collection
 
 
 class EmbeddingProfileIn(BaseModel):

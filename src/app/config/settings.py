@@ -8,7 +8,7 @@ from functools import lru_cache
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, HttpUrl, SecretStr, StringConstraints
+from pydantic import Field, HttpUrl, SecretStr, StringConstraints, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ThinkingLevel = Literal["minimal", "low", "medium", "high"]
@@ -160,6 +160,11 @@ class Settings(BaseSettings):
     request_id_pattern: str = Field(r"^[A-Za-z0-9_-]+$", validation_alias="REQUEST_ID_PATTERN")
 
     # ---------------------------------------------------------------------------------------
+    # Room for multipart boundaries and part headers on top of max_batch_bytes, when an upload
+    # request is measured before it is received.
+    max_upload_overhead_bytes: int = Field(
+        1024 * 1024, ge=0, validation_alias="MAX_UPLOAD_OVERHEAD_BYTES"
+    )
     # Ingest chunking: sizes in characters, and the embedding batch size per Vertex request
     # ---------------------------------------------------------------------------------------
     chunk_chars: int = Field(800, validation_alias="CHUNK_CHARS")
@@ -189,8 +194,9 @@ class Settings(BaseSettings):
     # Vertex AI embeddings and ranking (owner, 2026-12-09: replace Jina; same credentials as Gemini)
     # ---------------------------------------------------------------------------------------
     embedding_model: str = Field("gemini-embedding-001", validation_alias="EMBEDDING_MODEL")
-    # Embedding models are served from a region, not from "global".
-    embedding_location: str = Field("us-central1", validation_alias="EMBEDDING_LOCATION")
+    # Embedding models are served from a region, not from "global". Mumbai answered in 0.2-0.4 s;
+    # us-central1 took 1.6 s on over half the calls (measured 2026-12-12; same vectors).
+    embedding_location: str = Field("asia-south1", validation_alias="EMBEDDING_LOCATION")
     # Vector size of the chunk index. Changing it needs a new index name and a re-embed.
     embedding_dimension: int = Field(512, validation_alias="EMBEDDING_DIMENSION")
     # Other embedding models a collection may be moved to (owner, 2026-12-11), as model:dimension.
@@ -357,6 +363,15 @@ class Settings(BaseSettings):
     )
     router_backoff_max_s: float = Field(8.0, gt=0, le=60, validation_alias="ROUTER_BACKOFF_MAX_S")
     # Celery ingest tasks: retries after a transient failure, and the first backoff in seconds.
+    # Seconds to reach Redis when queueing a job: past it the job stays in the outbox.
+    queue_connect_timeout_s: float = Field(2.0, gt=0, validation_alias="QUEUE_CONNECT_TIMEOUT_S")
+    # Seconds to wait for Redis to reply once connected: a hung Redis must not hang the API.
+    queue_socket_timeout_s: float = Field(5.0, gt=0, validation_alias="QUEUE_SOCKET_TIMEOUT_S")
+    # How often the worker sends jobs that never reached the queue, how old one must be (so a
+    # request still sending it is left alone), and how many go in one pass.
+    outbox_resend_interval_s: int = Field(60, ge=5, validation_alias="OUTBOX_RESEND_INTERVAL_S")
+    outbox_resend_grace_s: int = Field(30, ge=0, validation_alias="OUTBOX_RESEND_GRACE_S")
+    outbox_resend_batch: int = Field(100, ge=1, validation_alias="OUTBOX_RESEND_BATCH")
     worker_task_retries: int = Field(2, ge=0, le=10, validation_alias="WORKER_TASK_RETRIES")
     worker_retry_backoff_s: int = Field(30, ge=1, validation_alias="WORKER_RETRY_BACKOFF_S")
     # Seconds one graph build may run before the worker stops it and logs the failure.
@@ -489,11 +504,20 @@ class Settings(BaseSettings):
     )
     # Collection a question searches when the caller names none.
     rag_collection_id: UUID | None = Field(None, validation_alias="RAG_COLLECTION_ID")
+
+    @field_validator("rag_collection_id", mode="before")
+    @classmethod
+    def empty_collection_is_none(cls, value: object) -> object:
+        """Read an empty RAG_COLLECTION_ID (Compose passes one when it is unset) as none."""
+        return None if value == "" else value
     rag_connect_timeout_seconds: float = Field(
         5.0, gt=0, validation_alias="RAG_CONNECT_TIMEOUT_SECONDS"
     )
-    # /ask runs the answer model, so reads get a generous limit.
-    rag_read_timeout_seconds: float = Field(60.0, gt=0, validation_alias="RAG_READ_TIMEOUT_SECONDS")
+    # /ask runs the answer model, so this must outlast every try of a model call
+    # (GENERATION_TIMEOUT_MS x GENERATION_RETRY_ATTEMPTS plus the waits).
+    rag_read_timeout_seconds: float = Field(
+        120.0, gt=0, validation_alias="RAG_READ_TIMEOUT_SECONDS"
+    )
     # Attempts per call, including the first. Only 429/503, connect errors, and timeouts of
     # read-only calls are retried.
     rag_max_attempts: int = Field(3, ge=1, le=6, validation_alias="RAG_MAX_ATTEMPTS")
@@ -587,8 +611,23 @@ class Settings(BaseSettings):
     # models of its three calls (empty: the small model for grader and rewrite, the answer model
     # for the answer), their output cap, how much of a passage the grader reads, the longest
     # rewritten query, and LangGraph's step backstop behind the caps above.
+    # `make agent-e2e` (agents/evaluation/live_cli.py): where it finds the gateway from inside
+    # Compose, and how long it waits on one question's stream.
+    agent_gateway_url: str = Field("http://gateway:8100", validation_alias="AGENT_GATEWAY_URL")
+    agent_e2e_timeout_seconds: float = Field(
+        300.0, gt=0, validation_alias="AGENT_E2E_TIMEOUT_SECONDS"
+    )
     agent_max_rewrites: int = Field(2, ge=0, le=5, validation_alias="AGENT_MAX_REWRITES")
     agent_grader_model: str = Field("", validation_alias="AGENT_GRADER_MODEL")
+    # Grades passages; empty = the answer model. The small model rejected every passage that
+    # explained CRAG in a comparison with Self-RAG, three times out of three (owner, 2026-12-12).
+    agent_passage_grader_model: str = Field("", validation_alias="AGENT_PASSAGE_GRADER_MODEL")
+    # One try of the passage check, in ms (Vertex's smallest deadline is 10 s). It normally takes
+    # 3 s; calls of 17 and 34 s were seen. At 12 s one was cut off three times in a row, so the
+    # limit is 20 s (2026-12-12).
+    agent_grade_timeout_ms: int = Field(
+        20_000, ge=10_000, validation_alias="AGENT_GRADE_TIMEOUT_MS"
+    )
     agent_answer_model: str = Field("", validation_alias="AGENT_ANSWER_MODEL")
     agent_max_output_tokens: int = Field(
         2048, ge=256, validation_alias="AGENT_MAX_OUTPUT_TOKENS"
@@ -598,17 +637,23 @@ class Settings(BaseSettings):
     agent_max_kept_passages: int = Field(
         12, ge=1, validation_alias="AGENT_MAX_KEPT_PASSAGES"
     )
+    # What the grader and the writer read of each passage. Passages run to 2000 characters; at
+    # 1500, 245 of 1127 were cut and the writer missed numbers at the end of a table (2026-12-12).
     agent_grade_passage_chars: int = Field(
-        1500, ge=200, validation_alias="AGENT_GRADE_PASSAGE_CHARS"
+        2000, ge=200, validation_alias="AGENT_GRADE_PASSAGE_CHARS"
     )
     agent_rewrite_max_chars: int = Field(
         300, ge=50, validation_alias="AGENT_REWRITE_MAX_CHARS"
+    )
+    # A follow-up is kept as typed only when TypeSafe is at least this sure it stands alone.
+    agent_standalone_min_confidence: float = Field(
+        0.5, ge=0, le=1, validation_alias="AGENT_STANDALONE_MIN_CONFIDENCE"
     )
     agent_recursion_limit: int = Field(40, ge=5, validation_alias="AGENT_RECURSION_LIMIT")
     # Discovery in the loop (milestone 4): searches of arXiv per question (0 turns it off), the
     # papers one question may add to the collection, and the search hits looked at to find them.
     agent_max_discoveries: int = Field(1, ge=0, le=3, validation_alias="AGENT_MAX_DISCOVERIES")
-    agent_max_new_papers: int = Field(5, ge=1, le=20, validation_alias="AGENT_MAX_NEW_PAPERS")
+    agent_max_new_papers: int = Field(10, ge=1, le=20, validation_alias="AGENT_MAX_NEW_PAPERS")
     agent_discovery_candidates: int = Field(
         15, ge=1, le=100, validation_alias="AGENT_DISCOVERY_CANDIDATES"
     )

@@ -4,10 +4,11 @@
     summary REPORT [--grades GRADES] [--api-logs LOGS]
     compare REPORT [REPORT ...] [--grades GRADES ...] [--api-logs LOGS]
 
-A report is the JSON `agents.evaluation.eval_cli` prints. GRADES maps a question ID to "pass",
-"partial", or "fail", written by hand-grading each answer against the paper passages. LOGS are
-the RAG API's JSON log lines: the cost of the calls the API made for a row (found by its trace
-ID) is added to the row's own model cost, so `direct` and the loops are priced on the same basis.
+A report is the JSON `agents.evaluation.eval_cli` or `live_cli` prints. GRADES maps a question ID
+to "pass", "partial", or "fail", written by hand-grading each answer against the paper passages.
+LOGS are JSON log lines (the API's, and for a `live` report the gateway's and workers' too): the
+cost of the calls logged for a row, found by its trace ID, is added to the row's own model cost,
+so `direct` and the loops are priced on the same basis.
 Prints the failed rows first.
 """
 
@@ -32,8 +33,10 @@ def load_api_costs(path: Path | None) -> dict[str, float]:
             event = json.loads(line[start:]) if start >= 0 else {}
         except ValueError:
             continue
-        if event.get("event") == "llm_usage" and event.get("request_id"):
-            costs[event["request_id"]] += event.get("cost_usd") or 0.0
+        # Worker and gateway lines carry no request ID, only the question's trace ID.
+        key = event.get("request_id") or event.get("trace_id")
+        if event.get("event") == "llm_usage" and key:
+            costs[key] += event.get("cost_usd") or 0.0
     return costs
 
 

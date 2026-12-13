@@ -22,7 +22,7 @@ sketch below predates the menu: read its left column as the page's own session s
 |                     |  again when they do not, then writes a cited     | "RAPTOR builds |
 | [Documents][Research]|  answer.                                         |  a tree by ..."|
 |                     |                                                  |                |
-| [ New question ]    |  You asked                                       | [Open page 7 ] |
+| [ Clear session ]   |  You asked                                       | [Open page 7 ] |
 |                     |  How does RAPTOR differ from Self-RAG?           |                |
 | This session        |                                                  |                |
 |                     |  Researching                          12.4 s     |                |
@@ -104,7 +104,8 @@ one more model call).
   answer and the cited passages, latest 20) and the conversation ID are kept per collection in the
   tab's sessionStorage, so a reload or a move to another page shows the earlier answers instead of
   asking the model again, and the screen matches what QueryMesh remembers. A run still working is
-  not kept. "New question" clears them for the collection; sign-out clears every collection's.
+  not kept. "Clear session" (asks first, on the page itself since a browser can block a popup;
+  renamed from "New question" on 2026-12-12) clears them for the collection; sign-out clears every collection's.
   They go when the tab closes. The conversation ID is shared with the Unified ask page, the runs
   are not. This replaces the earlier rule that answers are not saved.
 
@@ -123,7 +124,7 @@ events, the same framing as chat:
 | Event | Data |
 |---|---|
 | `status` | `{ "step": "start" \| "retrieve" \| "grade" \| "rewrite", "text": string, "next": step, "found": int \| null, "kept": int \| null }` (a finished step and the one that runs next; `text` is counts only) |
-| `done` | `{ "answer": string, "citations": [{ "marker", "chunk_id", "document_id", "filename", "page", "text" }], "limited_by": string \| null, "trace_id": string }` |
+| `done` | `{ "answer": string, "citations": [{ "marker", "chunk_id", "document_id", "filename", "page", "text" }], "limited_by": string \| null, "trace_id": string, "suggested_papers": [{ "arxiv_id", "title", "url" }] }` |
 | `error` | `{ "detail": string }` |
 
 `text` in a citation is the passage the answer cites, so the source panel needs no second call.
@@ -134,7 +135,10 @@ Passage and answer text is data, never markup: the browser renders it as text.
 - **Saved history.** QueryMesh stores none (owner, 2026-12-09), and the RAG has no route to save an
   agent-written turn yet; the sidebar lists this browser session's questions only.
 - **Sign-in.** The gateway has no auth locally; milestone 7 adds the same sign-in as the RAG.
-- **Discovery.** A "fetch new papers" step joins the timeline when the grader asks for new papers
-  (built 2026-12-10): the `status` event has `step` "discover", with the text "Added N new papers
-  from arXiv" (singular for one) or "No new papers found on arXiv". Ingesting a paper takes tens of seconds, so this
-  step can be the longest one in a run.
+- **Discovery.** A "discover" step joins the timeline when the grader asks for new papers
+  (built 2026-12-10): the `status` event has `step` "discover", with the text "Found N new papers
+  on arXiv" (singular for one) or "No new papers found on arXiv".
+- **Suggested papers (owner, 2026-12-12).** A question adds nothing. The answer lists the papers
+  found, and `components/suggested-papers.tsx` shows them as a tick list, nothing ticked. "Add
+  selected papers" posts `POST /papers/add` with `{ "collection_id", "arxiv_ids" }`; each paper
+  then shows its outcome. A reader is refused (403). The list appears in Research and Unified ask.

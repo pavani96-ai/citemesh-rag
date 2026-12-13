@@ -5,11 +5,11 @@
  * numbered citations become buttons, and a button opens the cited passage beside the answer.
  */
 
-import { type MouseEvent, useState } from "react";
+import { type MouseEvent, type ReactNode, useState } from "react";
 
 import { type CitedPassage, openOriginal, originalUrl } from "../../lib/api";
 import { googleClientId, signInEnabled } from "../../lib/auth";
-import { answerLines, splitCitations, splitEmphasis } from "../../lib/citations";
+import { answerLines, splitCitations, splitEmphasis, textBlocks } from "../../lib/citations";
 
 interface AnswerMessage {
   content: string;
@@ -60,7 +60,34 @@ function renderSegments(
   });
 }
 
-/** Render an answer: headings, bullet lists, and paragraphs, with citations as buttons. */
+/** Render a table whose first row is the header; `cell` draws the text of one cell. */
+function Table({ rows, cell }: { rows: string[][]; cell: (text: string) => ReactNode }) {
+  const [header = [], ...body] = rows;
+  return (
+    <div className="answer-table">
+      <table>
+        <thead>
+          <tr>
+            {header.map((text, index) => (
+              <th key={index}>{cell(text)}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {body.map((row, index) => (
+            <tr key={index}>
+              {row.map((text, column) => (
+                <td key={column}>{cell(text)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Render an answer: headings, lists, tables, and paragraphs, with citations as buttons. */
 export function AnswerText({
   message,
   onSelect,
@@ -73,6 +100,15 @@ export function AnswerText({
       {answerLines(message.content).map((line, index) => {
         if (line.rule) {
           return <hr key={index} className="answer-rule" />;
+        }
+        if (line.table) {
+          return (
+            <Table
+              key={index}
+              rows={line.table}
+              cell={(text) => renderSegments(text, message.citations, onSelect)}
+            />
+          );
         }
         const content = renderSegments(line.text, message.citations, onSelect);
         if (line.heading) {
@@ -159,7 +195,13 @@ export function SourcePanel({
       <h2 className="source-file">{passage.filename}</h2>
       <p className="source-page">Page {passage.page}</p>
       <blockquote>
-        <mark>{passage.text}</mark>
+        {textBlocks(passage.text).map((block, index) =>
+          "table" in block ? (
+            <Table key={index} rows={block.table} cell={(text) => text} />
+          ) : (
+            <mark key={index}>{block.text}</mark>
+          ),
+        )}
       </blockquote>
       <OriginalLink base={base} collectionId={collectionId} citation={citation} />
     </aside>

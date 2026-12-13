@@ -11,12 +11,24 @@ _lock = threading.Lock()
 _stores: dict[tuple[str, str], Neo4jPropertyGraphStore] = {}
 
 
+class GraphStore(Neo4jPropertyGraphStore):
+    """LlamaIndex's Neo4j store without its schema reload."""
+
+    def refresh_schema(self) -> None:
+        """Do nothing: nothing here reads the schema (only text-to-Cypher would).
+
+        PropertyGraphIndex reloads it after every build, over the whole graph: one
+        apoc.meta.subGraph query ran over 14 minutes and held builds past their time limit
+        (2026-12-12).
+        """
+
+
 def get_graph_store(settings: Settings) -> Neo4jPropertyGraphStore:
     """Return this process's store for the configured server; one connection pool is reused."""
     key = (settings.neo4j_uri, settings.neo4j_user)
     with _lock:
         if key not in _stores:
-            _stores[key] = Neo4jPropertyGraphStore(
+            _stores[key] = GraphStore(
                 username=settings.neo4j_user, password=settings.neo4j_password.get_secret_value(),
                 url=settings.neo4j_uri, refresh_schema=False,
             )

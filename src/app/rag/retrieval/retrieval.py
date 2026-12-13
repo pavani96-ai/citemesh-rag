@@ -16,6 +16,7 @@ from app.exception_handling.exceptions import RerankError, StaleIndexError
 from app.observability.logs import get_logger
 from app.observability.metrics import record_provider_retry, record_rate_limited
 from app.observability.tracing import record_step, timed_stage
+from app.rag.prompts import prompts
 from app.rag.providers import profiles
 from app.rag.providers.embedder import Embedder, VertexEmbedder
 from app.rag.providers.profiles import EmbeddingProfile
@@ -32,6 +33,8 @@ from app.utils.concurrency import gather_all
 from app.utils.retry import awith_backoff
 
 logger = get_logger(__name__)
+
+WARMUP_SCOPE = "warm-up"  # no collection has this ID, so the warm-up search matches nothing
 
 RERANK_ERRORS = (GoogleAPICallError, GoogleAuthError, ValueError, KeyError, TimeoutError)
 RATE_LIMITED = 429
@@ -396,6 +399,32 @@ async def _run_rerank(
         )
     except RERANK_ERRORS as error:
         raise RerankError("Vertex reranking request failed.") from error
+
+
+async def warm_search(settings: Settings) -> None:
+    """Run one throwaway search and ranking at start-up.
+
+    The first question then finds the embedding, ranking, and database connections open and the
+    search indexes in memory. Never raises: a failure is logged and the first question pays.
+    """
+    node = NodeWithScore(node=TextNode(text=prompts.WARMUP_TEXT), score=0.0)
+    results = await asyncio.gather(
+        _warm_database(settings), _run_rerank([node], prompts.WARMUP_TEXT, 1, settings),
+        return_exceptions=True,
+    )
+    for failure in (result for result in results if isinstance(result, Exception)):
+        logger.warning("search_warmup_failed", error_type=type(failure).__name__)
+
+
+async def _warm_database(settings: Settings) -> None:
+    """Embed a fixed text and run each of a search's database reads once."""
+    (vector,) = await VertexEmbedder(settings, "query").aembed([prompts.WARMUP_TEXT])
+    store = get_async_chunk_store(settings)
+    await asyncio.gather(
+        store.vector_search(vector, WARMUP_SCOPE, [], 1),
+        store.keyword_search(prompts.WARMUP_TEXT, WARMUP_SCOPE, [], 1),
+        store.neighbors(WARMUP_SCOPE, [0]),
+    )
 
 
 def _rerank_retry(error: Exception) -> None:

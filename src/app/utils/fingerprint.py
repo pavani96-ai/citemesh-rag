@@ -5,6 +5,7 @@ here must stay exactly as they are.
 """
 
 import hashlib
+import hmac
 from collections.abc import Iterable
 
 
@@ -23,3 +24,13 @@ def fingerprint_parts(parts: Iterable[str], separator: str = "\n") -> str:
     for part in parts:
         digest.update(f"{part}{separator}".encode())
     return digest.hexdigest()
+
+
+def signature(key: str, message: str) -> str:
+    """Return the HMAC-SHA-256 hex digest of the message under the key."""
+    return hmac.new(key.encode("utf-8"), message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def signature_matches(key: str, message: str, sent: str) -> bool:
+    """True when `sent` is the message's signature under the key (compared in constant time)."""
+    return hmac.compare_digest(signature(key, message).encode(), sent.encode("utf-8"))

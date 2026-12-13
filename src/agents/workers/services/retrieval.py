@@ -49,7 +49,9 @@ class RetrievalWorker:
     async def get_collection(self, task: contracts.CollectionTask) -> contracts.CollectionReport:
         """Return whether the collection is a research collection (the RAG checks access)."""
         collection = await self._rag.collection(task.collection_id, request_id())
-        return contracts.CollectionReport(research=collection.research)
+        return contracts.CollectionReport(
+            research=collection.research, can_edit=collection.can_edit
+        )
 
     async def who_am_i(self, task: contracts.WhoTask) -> contracts.WhoReport:
         """Return the caller's verified user ID."""

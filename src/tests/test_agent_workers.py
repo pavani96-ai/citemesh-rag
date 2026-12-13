@@ -8,23 +8,28 @@ mocked RAG, scripted models, and fake arXiv and registry (no real service).
 import json
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from uuid import UUID
+from typing import get_args
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from agent_fixtures import COLLECTION_ID, passage_json
+from async_fakes import fake_decision_client
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from test_agent_discovery import SearchArxiv, missing_grade, open_in
+from test_agent_discovery import SUGGESTED, SearchArxiv, missing_grade, open_in
 from test_agent_ingestion import FakeRegistry, paper
 from test_agent_rag_client import Recorder
 from test_agent_research import ScriptedLlm, grade, models
 
 from agents.exceptions import BudgetExceededError, ModelOutputError, RagError, WorkerError
-from agents.llm.schemas import ArxivQuery, DraftAnswer, RouteChoice
+from agents.llm import prompts
+from agents.llm.grading import classify_question
+from agents.llm.schemas import ArxivQuery, DraftAnswer
 from agents.papers.discovery import Discovery
 from agents.retrieval.auth import user_token_scope
 from agents.retrieval.factory import build_rag_client
+from agents.screening import chat_patterns
 from agents.supervisor.research import build_research_graph, build_supervisor_graph, stream_research
 from agents.supervisor.schemas import ResearchDone, ResearchStatus
 from agents.supervisor.state import Route
@@ -39,12 +44,14 @@ from agents.workers.services.synthesizer import SynthesizerWorker
 from agents.workers.transport.a2a_client import A2aPeers
 from agents.workers.transport.mcp_client import RemoteMesh
 from agents.workers.transport.server import build_worker_app
+from app.config import typesafe
+from app.config.gemini import ModelNotConfiguredError
 from app.config.settings import Settings
+from app.utils import chat_stream
 
 pytestmark = pytest.mark.anyio
 COLLECTION = UUID(COLLECTION_ID)
 BUDGET = contracts.Budget(tool_calls_left=20, cost_left_usd=0.5)
-LABEL = "A Paper (arXiv:2411.00002v1, https://arxiv.org/abs/2411.00002v1)"
 
 
 class HostRouter(httpx.AsyncBaseTransport):
@@ -228,8 +235,8 @@ async def test_a_worker_that_is_down_is_a_clear_error(agent_settings: Settings) 
 
 
 async def test_the_grader_delegates_to_discovery_over_a2a(agent_settings: Settings) -> None:
-    """A grade that needs papers sends one A2A task to Discovery, which sends one to Ingestion;
-    the grade report names the queued title and counts both hops."""
+    """A grade that needs papers sends one A2A task to Discovery; the grade report names the
+    paper found, and nothing is queued."""
     registry = FakeRegistry(set())
     discovery = Discovery(SearchArxiv([paper("2411.00002")]), open_in(registry))
     grader = ScriptedLlm(missing_grade(), ArxivQuery(query="crag"))
@@ -245,9 +252,9 @@ async def test_the_grader_delegates_to_discovery_over_a2a(agent_settings: Settin
             can_discover=True,
         )
         report = await RemoteMesh(agent_settings, transport=router).call(contracts.GRADE, task)
-    assert report.delegated and report.pending_papers == [LABEL]
-    assert report.tool_calls_used == 2 and report.cost_usd == pytest.approx(0.02)
-    assert [p.arxiv_id for p in registry.queued] == ["2411.00002"]
+    assert report.delegated and report.suggested == [SUGGESTED]
+    assert report.tool_calls_used == 1 and report.cost_usd == pytest.approx(0.02)
+    assert registry.queued == []
 
 
 async def test_a_peer_that_is_down_costs_the_delegation_not_the_grade(
@@ -268,7 +275,7 @@ async def test_a_peer_that_is_down_costs_the_delegation_not_the_grade(
             can_discover=True,
         )
         report = await RemoteMesh(agent_settings, transport=router).call(contracts.GRADE, task)
-    assert report.delegated and report.pending_papers == []
+    assert report.delegated and report.suggested == []
     assert "discovery worker did not answer" in (report.peer_error or "")
     assert [p.page for p in report.relevant] == [1]
 
@@ -287,12 +294,12 @@ async def test_a_bad_a2a_task_is_refused(agent_settings: Settings) -> None:
             await peers.call(bad, task)
 
 
-async def test_a_question_that_needs_papers_visits_four_agents_as_one_trace(
+async def test_a_question_that_needs_papers_visits_three_agents_as_one_trace(
     agent_settings: Settings, spans: InMemorySpanExporter
 ) -> None:
-    """Milestone 4's check: a research question runs through retrieval, the grader, discovery,
-    and ingestion, with two A2A hops, all under the question's one trace. The synthesizer is not
-    called: with papers queued the answer is the notice, not a written answer."""
+    """Milestone 4's check: a research question runs through retrieval, the grader, and
+    discovery, with A2A hops, all under the question's one trace. The writer answers from the
+    kept passage, with the suggestions under it."""
     settings = agent_settings.model_copy(update={"agent_workers": "remote"})
     registry = FakeRegistry(set())
     discovery = Discovery(SearchArxiv([paper("2411.00002")]), open_in(registry))
@@ -308,18 +315,17 @@ async def test_a_question_that_needs_papers_visits_four_agents_as_one_trace(
                 done = event
     assert isinstance(done, ResearchDone)
     assert steps == ["start", "retrieve", "grade", "discover"]
-    assert done.answer.pending_papers == [LABEL] and done.answer.limited_by == "papers"
-    assert [p.arxiv_id for p in registry.queued] == ["2411.00002"]
+    assert done.answer.suggested_papers == [SUGGESTED] and done.answer.limited_by == "papers"
+    assert registry.queued == []
 
     finished = spans.get_finished_spans()
     trace_ids = {format(s.context.trace_id, "032x") for s in finished if s.name != "question"}
     assert trace_ids == {done.trace_id}
     served = {s.attributes["worker.name"] for s in finished if s.name.startswith("worker.")}
-    assert served == set(WORKER_NAMES) - {"synthesizer"} and writer.prompts == []
+    assert served == set(WORKER_NAMES) - {"ingestion"} and len(writer.prompts) == 1
     hops = {s.name: s for s in finished if s.name.startswith("a2a.send.")}
     assert set(hops) == {
-        "a2a.send.discovery.find_papers", "a2a.send.ingestion.queue_papers",
-        "a2a.send.retrieval.list_papers",
+        "a2a.send.discovery.find_papers", "a2a.send.retrieval.list_papers",
     }
     for name, hop in hops.items():
         worker_span = next(
@@ -330,35 +336,82 @@ async def test_a_question_that_needs_papers_visits_four_agents_as_one_trace(
         assert descends_from(worker_span, hop, {x.context.span_id: x for x in finished})
 
 
-def ask_rag(seen: list[httpx.Request]) -> httpx.MockTransport:
+def ask_rag(seen: list[httpx.Request], refused: str | None = None) -> httpx.MockTransport:
     """A mock RAG whose /ask answers with one cited source and whose /search answers a passage."""
 
     def handle(request: httpx.Request) -> httpx.Response:
-        """Record the request; answer /ask with an Answer, any other route with a passage."""
+        """Record the request; answer /ask/stream with an Answer, other routes with a passage."""
         seen.append(request)
-        if request.url.path.endswith("/ask"):
-            source = {"source_id": 1, "passage": passage_json(1), "rerank_score": 0.9}
-            return httpx.Response(200, json={"answer": "CRAG is X [1].", "sources": [source]})
+        if request.url.path.endswith("/ask/stream"):
+            if refused is not None:
+                reply = {"answer": "Not enough evidence.", "sources": [], "route": refused}
+            else:
+                source = {"source_id": 1, "passage": passage_json(1), "rerank_score": 0.9}
+                reply = {"answer": "CRAG is X [1].", "sources": [source]}
+            body = chat_stream.sse_frame("done", reply)
+            return httpx.Response(200, text=body)
+        if request.url.path.endswith("/documents"):
+            document = {"document_id": str(uuid4()), "filename": "crag.pdf", "status": "ready",
+                        "updated_at": "2026-12-12T00:00:00Z"}
+            return httpx.Response(200, json=[document])
         return httpx.Response(200, json=[passage_json(1, "Text 1.")])
 
     return httpx.MockTransport(handle)
 
 
+class FakeRouter:
+    """A decision client that always picks one route, and keeps what it was asked."""
+
+    def __init__(self, route: str, confidence: float = 0.99) -> None:
+        """Answer every question with this route at this confidence."""
+        self.route, self.confidence = route, confidence
+        self.asked: list[dict] = []
+
+    async def system_one(self, **call: object) -> object:
+        """Return the answer in the typed shape the classifier asks for."""
+        self.asked.append(call)
+        return call["response_model"](
+            model="jev-latest", usage={"input_tokens": 1000, "output_tokens": 0},
+            route={"choice": self.route, "confidence": self.confidence,
+                   "probabilities": {self.route: self.confidence}},
+        )
+
+
+async def test_the_decision_model_classifies_and_a_doubtful_refusal_is_searched(
+    agent_settings: Settings, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One TypeSafe call offers every route; an off_topic pick below the router's threshold is
+    searched instead of refused; without a key the question fails."""
+    router = FakeRouter("off_topic", confidence=0.5)
+    monkeypatch.setattr(typesafe, "open_decision_client", fake_decision_client(router))
+    route, cost = await classify_question("What is CRAG?", agent_settings)
+    assert route == "research" and cost >= 0.0
+    asked = router.asked[0]["questions"]["route"]
+    assert set(asked.criteria) == set(get_args(Route))
+    assert router.asked[0]["state"] == "What is CRAG?"
+    monkeypatch.setattr(typesafe, "open_decision_client", fake_decision_client(None))
+    with pytest.raises(ModelNotConfiguredError):
+        await classify_question("What is CRAG?", agent_settings)
+
+
 async def lookup_run(
-    settings: Settings, route: Route, seen: list[httpx.Request]
+    settings: Settings, route: Route, seen: list[httpx.Request], refused: str | None = None,
+    question: str = "What is CRAG?",
 ) -> tuple[list[str], ResearchDone]:
     """Run one question with the lookup route on and the grader classifying it as `route`."""
     on = settings.model_copy(update={"agent_lookup_route": True})
-    grader = ScriptedLlm(RouteChoice(route=route), grade(1, total=1))
+    grader = ScriptedLlm(grade(1, total=1))
     writer = ScriptedLlm(DraftAnswer(answerable=True, text="CRAG [1]."))
-    rag = build_rag_client(on, transport=ask_rag(seen))
+    rag = build_rag_client(on, transport=ask_rag(seen, refused))
     graph = build_research_graph(rag, on, models(grader, writer))
     steps: list[str] = []
-    async for event in stream_research(graph, "What is CRAG?", COLLECTION, on):
-        if isinstance(event, ResearchStatus):
-            steps.append(event.step)
-        else:
-            done = event
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(typesafe, "open_decision_client", fake_decision_client(FakeRouter(route)))
+        async for event in stream_research(graph, question, COLLECTION, on):
+            if isinstance(event, ResearchStatus):
+                steps.append(event.step)
+            else:
+                done = event
     await rag.aclose()
     return steps, done
 
@@ -371,8 +424,24 @@ async def test_a_simple_lookup_goes_straight_to_the_rags_own_answer(
     seen: list[httpx.Request] = []
     steps, done = await lookup_run(agent_settings, "lookup", seen)
     assert steps == ["start", "classify"]
-    assert [r.url.path.rsplit("/", 1)[1] for r in seen] == ["ask"]
+    assert [r.url.path.rsplit("/", 1)[1] for r in seen] == ["stream"]
     assert done.answer.text == "CRAG is X [1]." and done.answer.citations[0].marker == 1
+
+
+async def test_a_lookup_the_rag_cannot_answer_goes_on_to_the_loop(
+    agent_settings: Settings,
+) -> None:
+    """A document-search answer that cites nothing is searched and graded, where missing papers
+    can be found. A computed table answer also cites nothing, and stays."""
+    seen: list[httpx.Request] = []
+    steps, done = await lookup_run(agent_settings, "lookup", seen, refused="hybrid")
+    assert steps == ["start", "classify", "lookup", "retrieve", "grade"]
+    assert [r.url.path.rsplit("/", 1)[1] for r in seen] == ["stream", "search"]
+    assert done.answer.text == "CRAG [1]."
+    table: list[httpx.Request] = []
+    _, computed = await lookup_run(agent_settings, "lookup", table, refused="sql")
+    assert [r.url.path.rsplit("/", 1)[1] for r in table] == ["stream"]
+    assert computed.answer.text == "Not enough evidence."
 
 
 async def test_an_off_topic_question_is_refused_before_any_search(
@@ -384,7 +453,48 @@ async def test_an_off_topic_question_is_refused_before_any_search(
     steps, done = await lookup_run(agent_settings, "off_topic", seen)
     assert steps == ["start", "classify"] and seen == []
     assert done.answer.limited_by == "not_research" and done.answer.citations == []
-    assert "not about the research papers" in done.answer.text
+    assert "name it in your question" in done.answer.text
+
+
+async def test_a_question_naming_nothing_asks_which_one_is_meant(
+    agent_settings: Settings,
+) -> None:
+    """"how did they train it" with no earlier turns has nothing to search for, so the user is
+    asked to name the paper or method, after the classify call alone."""
+    seen: list[httpx.Request] = []
+    steps, done = await lookup_run(agent_settings, "unclear", seen)
+    assert steps == ["start", "classify"] and seen == []
+    assert done.answer.limited_by == "unclear" and done.answer.citations == []
+    assert done.answer.text.startswith("Which paper or method do you mean?")
+    unclear = prompts.CLASSIFY_CRITERIA["unclear"]
+    assert unclear.startswith("Points at something it never names")
+    condense = " ".join(prompts.CONDENSE_PROMPT.split())
+    assert "asked which paper or method was meant" in condense
+
+
+async def test_a_question_about_which_documents_exist_is_answered_from_the_list(
+    agent_settings: Settings,
+) -> None:
+    """Any wording the fixed patterns miss: the classifier picks "catalog", and the answer is the
+    document list, with no search and no writer call (seen live: "those document names")."""
+    seen: list[httpx.Request] = []
+    steps, done = await lookup_run(
+        agent_settings, "catalog", seen, question="the above list u mentioned, those names of files"
+    )
+    assert steps == ["start", "classify"]
+    assert [r.url.path.rsplit("/", 1)[1] for r in seen] == ["documents"]
+    assert "crag.pdf" in done.answer.text and done.answer.citations == []
+
+
+async def test_a_list_choice_for_a_question_that_names_no_files_is_searched(
+    agent_settings: Settings,
+) -> None:
+    """The model once read "names of the reflection tokens" as asking for the file list."""
+    seen: list[httpx.Request] = []
+    question = "what are the names of the reflection tokens"
+    steps, done = await lookup_run(agent_settings, "catalog", seen, question=question)
+    assert "documents" not in [r.url.path.rsplit("/", 1)[1] for r in seen]
+    assert done.answer.text == "CRAG [1]."
 
 
 async def test_a_research_question_still_runs_the_loop_when_the_route_is_on(
@@ -405,7 +515,7 @@ async def test_a_summary_goes_to_the_rags_own_answer(agent_settings: Settings) -
     seen: list[httpx.Request] = []
     steps, done = await lookup_run(agent_settings, "summary", seen)
     assert steps == ["start", "classify"]
-    assert [r.url.path.rsplit("/", 1)[1] for r in seen] == ["ask"]
+    assert [r.url.path.rsplit("/", 1)[1] for r in seen] == ["stream"]
     assert done.answer.citations[0].marker == 1
 
 
@@ -502,3 +612,24 @@ async def test_the_retrieval_worker_says_who_the_rag_verified(agent_settings: Se
                 contracts.WHO_AM_I, task
             )
     assert str(report.user_id) == user and seen[0].url.path == "/me"
+
+
+@pytest.mark.anyio
+async def test_the_grader_worker_grades_passages_with_its_judge(agent_settings: Settings) -> None:
+    """With a judge model given, grading goes to it and not to the small model."""
+    small, judge = ScriptedLlm(), ScriptedLlm(grade(1, total=1))
+    task = contracts.GradeTask(
+        budget=contracts.Budget(tool_calls_left=5, cost_left_usd=1.0),
+        collection_id=UUID(COLLECTION_ID), question="q", passages=[passage_json(1)],
+        can_discover=False,
+    )
+    report = await GraderWorker(small, agent_settings, None, judge).grade(task)
+
+    assert len(report.relevant) == 1 and len(judge.prompts) == 1 and not small.prompts
+
+
+def test_a_question_about_uploads_may_ask_for_the_file_list() -> None:
+    """"upload" in any form names the files, so the classifier's list choice stands."""
+    for question in ("what did i upload", "show my uploads", "what have i uploaded"):
+        assert chat_patterns.mentions_files(question)
+    assert not chat_patterns.mentions_files("what are the names of the reflection tokens")

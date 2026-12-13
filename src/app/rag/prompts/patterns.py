@@ -27,6 +27,8 @@ LINK_CONTENT_TYPES: dict[str, str] = {
 WRITE_ROLES = frozenset({"owner", "editor"})
 # The Authorization header scheme for Google ID tokens.
 BEARER_PREFIX = "Bearer "
+# The multipart upload route, whose body is measured while it arrives.
+UPLOAD_PATH = re.compile(r"/collections/[^/]+/uploads")
 
 # A whole message that is only small talk, after trimming and lowercasing: a greeting, thanks,
 # or goodbye, with optional "there"/"everyone" and trailing punctuation. A message with anything

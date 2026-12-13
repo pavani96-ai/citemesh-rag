@@ -61,10 +61,10 @@ async def plan_question(
     plan = parse_plan(reply)
     problems = plan_problems(plan, len(datasets), settings.plan_max_steps)
     if problems:
-        logger.warning("plan_invalid", question=question, problems=problems)
+        logger.warning("plan_invalid", problems=len(problems))
         raise PlanError("; ".join(problems))
     plan = without_table_numbers(plan)
-    logger.info("plan_ready", question=question, steps=[step.model_dump() for step in plan.steps])
+    logger.info("plan_ready", sources=[step.source for step in plan.steps])
     return plan
 
 

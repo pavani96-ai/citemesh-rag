@@ -10,27 +10,37 @@ from agents.retrieval.models import Passage
 from agents.supervisor.graph import citation
 from agents.supervisor.state import CitedAnswer
 from app.config.settings import Settings
+from app.utils.answer_stream import DeltaSink
 
 ANSWER_STAGE = "agent_answer"
 
 
 async def write_answer(
-    llm: AgentLlm, question: str, passages: list[Passage], missing: str, settings: Settings
+    llm: AgentLlm, question: str, passages: list[Passage], missing: str, settings: Settings,
+    on_text: DeltaSink | None = None,
 ) -> tuple[CitedAnswer, float]:
     """Write the answer from the kept passages and check its citations; return it and the cost.
 
     `missing` is what the grader said was still needed; it is appended when not empty, so a
-    partial answer says what it lacks. Raises CitationError for a bad citation.
+    partial answer says what it lacks. Raises CitationError for a bad citation. on_text gets the
+    draft's words as they are written, before the citations are checked and renumbered.
     """
     prompt = prompts.ANSWER_PROMPT.format(
         data_note=prompts.DATA_NOTE, question=question,
         passages=numbered_passages(passages, settings.agent_grade_passage_chars),
     )
-    reply = await llm.reply(prompt, DraftAnswer, ANSWER_STAGE)
+    if on_text is None:
+        reply = await llm.reply(prompt, DraftAnswer, ANSWER_STAGE)
+    else:
+        reply = await llm.stream_reply(prompt, DraftAnswer, ANSWER_STAGE, on_text)
     if not reply.value.answerable:
         refusal = with_missing(prompts.NOT_ANSWERABLE, missing)
         return CitedAnswer(text=refusal, citations=[]), reply.cost_usd
-    return checked_answer(reply.value.text, passages, missing), reply.cost_usd
+    try:
+        return checked_answer(reply.value.text, passages, missing), reply.cost_usd
+    except CitationError as exc:
+        exc.cost_usd = reply.cost_usd
+        raise
 
 
 def checked_answer(text: str, passages: list[Passage], missing: str) -> CitedAnswer:

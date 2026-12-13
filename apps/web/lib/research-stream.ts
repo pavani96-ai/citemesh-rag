@@ -1,7 +1,7 @@
 /**
  * Reads a QueryMesh research run. The gateway sends server-sent events in the same framing as
- * chat (`status`, `done`, `error`), so the frame parser of chat-stream.ts is reused. Design:
- * docs/design-research-ui.md.
+ * chat (`status`, `delta`, `answer`, `done`, `error`), so the frame parser of chat-stream.ts is
+ * reused. Design: docs/design-research-ui.md.
  */
 
 import type { CitedPassage } from "./api";
@@ -42,12 +42,44 @@ export interface ResearchCitation {
   text: string;
 }
 
+/** One arXiv paper a run found and did not add. */
+export interface SuggestedPaper {
+  /** With its version, e.g. 2411.00002v1. */
+  arxiv_id: string;
+  title: string;
+  url: string;
+}
+
+export type AddOutcome =
+  | "queued"
+  | "already_held"
+  | "not_found"
+  | "out_of_scope"
+  | "cap_reached"
+  | "lookup_failed";
+
+export interface AddResult {
+  arxiv_id: string;
+  outcome: AddOutcome;
+}
+
+const ADD_NOTES: Record<AddOutcome, string> = {
+  queued: "Queued. It is searchable in a few minutes.",
+  already_held: "Already added or waiting to download.",
+  cap_reached: "A paper limit is reached. Nothing was added.",
+  lookup_failed: "arXiv did not answer. Try again.",
+  not_found: "arXiv has no such paper.",
+  out_of_scope: "Outside this service's subject areas.",
+};
+
 export interface ResearchDone {
   answer: string;
   citations: ResearchCitation[];
   /** The cap that stopped the run (for example "rewrites"), or null when it finished. */
   limited_by: string | null;
   trace_id: string;
+  /** Papers the user may add; missing in a run saved before suggestions existed. */
+  suggested_papers?: SuggestedPaper[];
   /** Send this with the next question so the run keeps the conversation's history. */
   conversation_id?: string;
 }
@@ -55,6 +87,21 @@ export interface ResearchDone {
 export interface ResearchHandlers {
   onStatus: (status: ResearchStatus) => void;
   onDone: (done: ResearchDone) => void;
+  /** The next words of the answer being written; null means discard what was shown. */
+  onDelta?: (text: string | null) => void;
+}
+
+/** The draft answer after one more `delta` event. */
+export function nextDraft(draft: string, delta: string | null): string {
+  return delta === null ? "" : draft + delta;
+}
+
+/**
+ * The draft as shown: without citation markers, whose numbers change once the answer is checked
+ * (including one that has only half arrived).
+ */
+export function draftText(draft: string): string {
+  return draft.replace(/[ \t]*\[\d+(?:\s*,\s*\d+)*\]/g, "").replace(/[ \t]*\[[\d, ]*$/, "");
 }
 
 /** One line of the run timeline: a finished step, or the step that is running now. */
@@ -163,11 +210,11 @@ export function limitNote(limitedBy: string | null): string | null {
   if (limitedBy === null) {
     return null;
   }
-  if (limitedBy === "blocked" || limitedBy === "not_research") {
+  if (limitedBy === "blocked" || limitedBy === "not_research" || limitedBy === "unclear") {
     return null; // the answer text already says why the question was not run
   }
   if (limitedBy === "papers") {
-    return "New papers were queued for ingestion. Ask again once they are indexed.";
+    return "Some of the answer may be in papers you have not added.";
   }
   if (limitedBy === "rewrites") {
     return "This run stopped at its rewrite limit; the answer uses the passages found so far.";
@@ -175,12 +222,54 @@ export function limitNote(limitedBy: string | null): string | null {
   return `This run stopped at its ${limitedBy} limit; the answer uses the passages found so far.`;
 }
 
+/** The papers a finished run suggests; none for a run saved before they existed. */
+export function suggestions(done: ResearchDone): SuggestedPaper[] {
+  return done.suggested_papers ?? [];
+}
+
+/** The answer without its bulleted copy of the suggested papers: the page lists them to tick. */
+export function answerText(done: ResearchDone): string {
+  const ids = suggestions(done).map((paper) => `(arXiv:${paper.arxiv_id},`);
+  if (ids.length === 0) {
+    return done.answer;
+  }
+  const listed = (line: string) => line.startsWith("- ") && ids.some((id) => line.includes(id));
+  const kept = done.answer.split("\n").filter((line) => !listed(line));
+  return kept.join("\n").replace(/may cover (it|what is missing):/, "may cover $1 (listed below).");
+}
+
+/** What to tell the user about one paper they asked to add. */
+export function addOutcomeNote(outcome: AddOutcome): string {
+  return ADD_NOTES[outcome];
+}
+
+/** Ask the gateway to add the picked papers; resolves with each one's outcome. */
+export async function addPapers(
+  base: string,
+  body: { collection_id: string; arxiv_ids: string[] },
+  fetchImpl: typeof fetch = fetch,
+): Promise<AddResult[]> {
+  const init = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  };
+  const response = await authedFetch(`${base}/papers/add`, init, fetchImpl);
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  return ((await response.json()) as { results: AddResult[] }).results;
+}
+
 /** Send one event to the matching handler. An `error` event becomes a thrown Error. */
 export function dispatchResearchEvent(event: StreamEvent, handlers: ResearchHandlers): void {
   const { data } = event;
   if (event.event === "status") {
     handlers.onStatus(data as unknown as ResearchStatus);
-  } else if (event.event === "done") {
+  } else if (event.event === "delta") {
+    handlers.onDelta?.((data.text ?? null) as string | null);
+  } else if (event.event === "answer" || event.event === "done") {
+    // `answer` arrives as soon as the answer is checked; `done` repeats it once it is saved.
     handlers.onDone(data as unknown as ResearchDone);
   } else if (event.event === "error") {
     // The gateway sends the RAG's refusal of the token as status 401 (or 403) in the event.
@@ -245,6 +334,8 @@ export interface ResearchRun {
   question: string;
   statuses: ResearchStatus[];
   done: ResearchDone | null;
+  /** The answer's words so far, shown until `done` is set. */
+  draft?: string;
   startedAt: number;
   elapsedMs: number | null;
 }

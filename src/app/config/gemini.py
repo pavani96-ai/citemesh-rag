@@ -10,9 +10,27 @@ from llama_index.llms.google_genai import GoogleGenAI
 from app.config.settings import Settings
 from app.utils.retry import RETRY_STATUS
 
+# What LlamaIndex raises when Gemini stops before the reply is complete (MAX_TOKENS,
+# RECITATION, SAFETY) or returns none at all (the prompt was blocked).
+TERMINATED_EARLY = "terminated early"
+NO_CANDIDATES = "Response has no candidates"
+
 
 class ModelNotConfiguredError(Exception):
     """Neither a Gemini API key nor a Vertex AI project is set."""
+
+
+def unusable_reply(error: BaseException) -> str | None:
+    """Return why Gemini gave no usable reply, or None for any other error.
+
+    The reason is the finish reason only (never the reply), so it is safe to log.
+    """
+    message = str(error)
+    if isinstance(error, RuntimeError) and TERMINATED_EARLY in message:
+        return message.rsplit(": ", 1)[-1][:60]
+    if isinstance(error, ValueError) and NO_CANDIDATES in message:
+        return "NO_CANDIDATES"
+    return None
 
 
 def retry_options(settings: Settings) -> types.HttpRetryOptions:
@@ -29,6 +47,9 @@ def build_gemini(
 ) -> GoogleGenAI:
     """Return a Gemini chat model with the retry rule, timeout, and generation config set.
 
+    The SDK's retry rule is the only one: LlamaIndex's (max_retries) ran around it, so a slow
+    call was tried up to three times as often.
+
     Uses Vertex AI when GEMINI_VERTEX is true or no API key is set (a project is then required),
     otherwise the API key (Google AI Studio). timeout_ms overrides GENERATION_TIMEOUT_MS (Vertex
     also enforces it on its side, as a 504). Raises ModelNotConfiguredError when neither is set.
@@ -40,14 +61,15 @@ def build_gemini(
     key = settings.gemini_api_key.get_secret_value().strip()
     if key and not settings.gemini_vertex:
         return GoogleGenAI(
-            model=model, api_key=key, http_options=options, generation_config=generation_config
+            model=model, api_key=key, http_options=options, max_retries=0,
+            generation_config=generation_config,
         )
     if settings.google_cloud_project:
         vertex = {
             "project": settings.google_cloud_project, "location": settings.google_cloud_location,
         }
         return GoogleGenAI(
-            model=model, vertexai_config=vertex, http_options=options,
+            model=model, vertexai_config=vertex, http_options=options, max_retries=0,
             generation_config=generation_config,
         )
     raise ModelNotConfiguredError(
