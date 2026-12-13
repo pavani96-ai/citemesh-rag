@@ -214,11 +214,11 @@ export function limitNote(limitedBy: string | null): string | null {
   if (limitedBy === "blocked" || limitedBy === "not_research" || limitedBy === "unclear") {
     return null; // the answer text already says why the question was not run
   }
+  if (limitedBy === "rewrites") {
+    return null; // the answer text already says what the passages did not cover
+  }
   if (limitedBy === "papers") {
     return "Some of the answer may be in papers you have not added.";
-  }
-  if (limitedBy === "rewrites") {
-    return "This run stopped at its rewrite limit; the answer uses the passages found so far.";
   }
   return `This run stopped at its ${limitedBy} limit; the answer uses the passages found so far.`;
 }

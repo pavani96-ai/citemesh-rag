@@ -87,6 +87,35 @@ function Table({ rows, cell }: { rows: string[][]; cell: (text: string) => React
   );
 }
 
+/** The sources as buttons, for an answer whose text carries no [n] marker to click. */
+function SourceRow({
+  message,
+  onSelect,
+}: {
+  message: AnswerMessage;
+  onSelect: (citation: CitedPassage) => void;
+}) {
+  const marked = splitCitations(message.content).some((segment) => segment.kind === "cite");
+  if (marked || message.citations.length === 0) {
+    return null;
+  }
+  return (
+    <p className="answer-sources">
+      Sources:
+      {message.citations.map((citation) => (
+        <button
+          key={citation.source_id}
+          type="button"
+          className="cite"
+          onClick={() => onSelect(citation)}
+        >
+          {citation.passage.filename}, page {citation.passage.page}
+        </button>
+      ))}
+    </p>
+  );
+}
+
 /** Render an answer: headings, lists, tables, and paragraphs, with citations as buttons. */
 export function AnswerText({
   message,
@@ -126,6 +155,7 @@ export function AnswerText({
           <p key={index}>{content}</p>
         );
       })}
+      <SourceRow message={message} onSelect={onSelect} />
     </div>
   );
 }

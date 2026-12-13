@@ -306,10 +306,12 @@ def build_supervisor_graph(
         assert report.answer is not None  # a report without an error always has its answer
         if found_nothing(report.answer):
             await show(None)  # the loop searches next: take back what was shown
-        return {
-            "answer": None if found_nothing(report.answer) else lookup_answer(report.answer),
-            "tool_calls": state.get("tool_calls", 0) + 1,
-        }
+        update: StateUpdate = {"answer": None, "tool_calls": state.get("tool_calls", 0) + 1}
+        if not found_nothing(report.answer):
+            update["answer"] = lookup_answer(report.answer)
+            # The page shows each cited passage, so keep their text.
+            update["relevant"] = [source.passage for source in report.answer.sources]
+        return update
 
     @guarded_node("retrieve", limits)
     async def retrieve(state: MeshState) -> StateUpdate:

@@ -55,3 +55,18 @@ test("a passage's uneven table rows are padded and its other text is kept as wri
   ]);
   assert.deepEqual(textBlocks("|x| is the length."), [{ text: "|x| is the length." }]);
 });
+
+test("an escaped pipe stays inside its table cell", () => {
+  assert.deepEqual(textBlocks("| name | n |\n|---|---|\n| a\\|b | 1 |"), [
+    { table: [["name", "n"], ["a|b", "1"]] },
+  ]);
+});
+
+test("a row of blanks or single dashes is data, not a divider", () => {
+  assert.deepEqual(textBlocks("| a | b |\n|:---|---:|\n| - | - |\n|  |  |"), [
+    { table: [["a", "b"], ["-", "-"], ["", ""]] },
+  ]);
+  assert.deepEqual(textBlocks("| a | b |\n|--|-|\n| 1 | 2 |"), [
+    { table: [["a", "b"], ["1", "2"]] },
+  ]);
+});

@@ -246,6 +246,31 @@ class Settings(BaseSettings):
     answer_context_max_chars: int = Field(
         24000, ge=1000, validation_alias="ANSWER_CONTEXT_MAX_CHARS"
     )
+    # Exact-match answer cache for /ask and a chat's first question (app/api/answer_cache.py,
+    # 2026-12-13). 0 turns it off; Redis slower than the timeout is a miss.
+    answer_cache_ttl_seconds: int = Field(
+        3600, ge=0, le=86400, validation_alias="ANSWER_CACHE_TTL_SECONDS"
+    )
+    answer_cache_timeout_s: float = Field(
+        0.5, gt=0, le=10, validation_alias="ANSWER_CACHE_TIMEOUT_S"
+    )
+    answer_cache_prefix: str = Field("rag:answer:", validation_alias="ANSWER_CACHE_PREFIX")
+    # Gemini explicit prompt cache for whole-document questions (rag/providers/prompt_cache.py,
+    # 2026-12-13): the document is stored for this long (0 turns it off; storage is billed by
+    # the hour) when its prompt has at least this many characters.
+    prompt_cache_ttl_seconds: int = Field(
+        600, ge=0, le=86400, validation_alias="PROMPT_CACHE_TTL_SECONDS"
+    )
+    prompt_cache_min_chars: int = Field(
+        40_000, ge=20_000, validation_alias="PROMPT_CACHE_MIN_CHARS"
+    )
+    prompt_cache_prefix: str = Field("rag:gemini-cache:", validation_alias="PROMPT_CACHE_PREFIX")
+    # A question about every file reads the first OVERVIEW_CHUNKS passages of each of at most
+    # OVERVIEW_MAX_DOCUMENTS documents, within ANSWER_CONTEXT_MAX_CHARS (2026-12-13).
+    overview_chunks: int = Field(3, ge=1, le=10, validation_alias="OVERVIEW_CHUNKS")
+    overview_max_documents: int = Field(
+        20, ge=1, le=100, validation_alias="OVERVIEW_MAX_DOCUMENTS"
+    )
     # Neighbor chunks: for the NEIGHBOR_TOP_N best reranked passages, also send the NEIGHBOR_CHUNKS
     # chunks before and after each (0 turns it off). A passage keeps its neighbors ahead of
     # lower-ranked passages within the text cap. Multihop questions use NEIGHBOR_CHUNKS_MULTIHOP.
@@ -634,7 +659,7 @@ class Settings(BaseSettings):
     agent_e2e_timeout_seconds: float = Field(
         300.0, gt=0, validation_alias="AGENT_E2E_TIMEOUT_SECONDS"
     )
-    agent_max_rewrites: int = Field(2, ge=0, le=5, validation_alias="AGENT_MAX_REWRITES")
+    agent_max_rewrites: int = Field(1, ge=0, le=5, validation_alias="AGENT_MAX_REWRITES")
     agent_grader_model: str = Field("", validation_alias="AGENT_GRADER_MODEL")
     # Grades passages; empty = the answer model. The small model rejected every passage that
     # explained CRAG in a comparison with Self-RAG, three times out of three (owner, 2026-12-12).

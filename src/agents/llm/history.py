@@ -7,22 +7,14 @@ question that does need rewriting waits no longer than before.
 """
 
 import asyncio
-import time
-
-from typesafe_sdk import Choice, TypeSafeError
 
 from agents.exceptions import ModelOutputError
 from agents.llm import prompts
 from agents.llm.client import AgentLlm
-from agents.llm.schemas import HistorySummary, StandaloneAnswers, StandaloneQuestion
+from agents.llm.schemas import HistorySummary, StandaloneQuestion
 from agents.supervisor.state import Turn
-from app.config import typesafe
 from app.config.settings import Settings
-from app.observability.logs import get_logger
-from app.observability.metrics import record_call
-from app.observability.tracing import generation
-
-logger = get_logger(__name__)
+from app.utils.standalone import stands_alone
 
 CONDENSE_STAGE = "agent_condense"
 SUMMARIZE_STAGE = "agent_summarize"
@@ -34,39 +26,14 @@ def turns_text(turns: list[Turn]) -> str:
     return "\n\n".join(f"Q: {t.question}\nA: {t.answer}" for t in turns) or "(none)"
 
 
-async def stands_alone(question: str, settings: Settings) -> tuple[bool, float]:
-    """Ask TypeSafe whether the question needs no earlier message; return that and the cost.
-
-    Only a confident "standalone" counts. Without a key, or when TypeSafe does not answer, the
-    question is treated as a follow-up and rewritten.
-    """
-    model = settings.typesafe_router_model
-    choice = Choice(
-        instructions=prompts.STANDALONE_INSTRUCTIONS, criteria=dict(prompts.STANDALONE_CRITERIA)
-    )
-    async with typesafe.open_rail_client(settings) as client:
-        if client is None:
-            return False, 0.0
-        try:
-            with generation(STANDALONE_STAGE, model, question) as call:
-                started = time.perf_counter()
-                response = await client.system_one(
-                    state=question, questions={"alone": choice}, model=model,
-                    response_model=StandaloneAnswers,
-                )
-                usage = response.usage
-                cost = record_call(
-                    STANDALONE_STAGE, response.model or model, usage.input_tokens,
-                    usage.output_tokens, (time.perf_counter() - started) * 1000,
-                )
-                call.finish(
-                    {"alone": response.alone.choice}, usage.input_tokens, usage.output_tokens
-                )
-        except TypeSafeError as exc:
-            logger.warning("standalone_check_failed", error=type(exc).__name__)
-            return False, 0.0
-    sure = response.alone.confidence >= settings.agent_standalone_min_confidence
-    return response.alone.choice == "standalone" and sure, cost
+def cut_words(text: str, limit: int) -> str:
+    """Return the text as one line of at most `limit` words, ending at a sentence when it can."""
+    words = text.split()
+    if len(words) <= limit:
+        return " ".join(words)
+    kept = " ".join(words[:limit])
+    end = max(f"{kept} ".rfind(mark) for mark in (". ", "? ", "! "))
+    return kept[: end + 1] if end >= len(kept) // 3 else kept
 
 
 async def condense_question(
@@ -86,7 +53,10 @@ async def condense_question(
     )
     rewrite = asyncio.create_task(llm.reply(prompt, StandaloneQuestion, CONDENSE_STAGE))
     try:
-        alone, check_cost = await stands_alone(question, settings)
+        alone, check_cost = await stands_alone(
+            question, settings, prompts.STANDALONE_INSTRUCTIONS, prompts.STANDALONE_CRITERIA,
+            STANDALONE_STAGE,
+        )
         if alone:
             return question, check_cost
         reply = await rewrite
@@ -104,14 +74,15 @@ async def summarize_turns(
 ) -> tuple[str, float]:
     """Fold the turns into the rolling summary; return the new summary and the call's cost.
 
-    A reply over AGENT_SUMMARY_MAX_WORDS is refused, so the summary cannot grow without bound.
+    A reply over AGENT_SUMMARY_MAX_WORDS is cut to it, so the summary cannot grow without
+    bound and one long reply does not lose the turns' summary. An empty reply is refused.
     """
     prompt = prompts.SUMMARIZE_PROMPT.format(
         data_note=prompts.DATA_NOTE, summary=summary or "(none)", turns=turns_text(turns),
         max_words=settings.agent_summary_max_words,
     )
     reply = await llm.reply(prompt, HistorySummary, SUMMARIZE_STAGE)
-    folded = " ".join(reply.value.summary.split())
-    if not folded or len(folded.split()) > settings.agent_summary_max_words:
+    folded = cut_words(reply.value.summary, settings.agent_summary_max_words)
+    if not folded:
         raise ModelOutputError(SUMMARIZE_STAGE)
     return folded, reply.cost_usd

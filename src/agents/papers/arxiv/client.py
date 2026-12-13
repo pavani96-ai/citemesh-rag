@@ -25,6 +25,8 @@ from app.observability.metrics import record_agent_http
 PDF_MAGIC = b"%PDF-"
 SEARCH_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 MAX_SEARCH_WORDS = 4
+# A search that finds nothing is tried once more with only the first words required.
+FALLBACK_SEARCH_WORDS = 2
 # arXiv does not index these (Lucene's English stop words): requiring one finds nothing.
 UNINDEXED_WORDS = frozenset(
     "a an and are as at be but by for if in into is it no not of on or such that the their then "
@@ -37,18 +39,20 @@ logger = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 
 
-def arxiv_search_query(keywords: str, categories: list[str]) -> str | None:
+def arxiv_search_query(
+    keywords: str, categories: list[str], max_words: int = MAX_SEARCH_WORDS
+) -> str | None:
     """Return the arXiv `search_query` for the keywords inside the categories, or None.
 
     Only letters, digits, and hyphens survive, so model-written text can add no operators. Words
-    arXiv does not index are dropped. Up to MAX_SEARCH_WORDS different words must all appear (in
+    arXiv does not index are dropped. Up to max_words different words must all appear (in
     title, abstract, or anywhere in the entry); None when no word is left.
     """
     found = dict.fromkeys(w.lower() for w in SEARCH_WORD.findall(keywords))
     words = [word for word in found if word not in UNINDEXED_WORDS]
     if not words or not categories:
         return None
-    terms = " AND ".join(f"all:{word}" for word in words[:MAX_SEARCH_WORDS])
+    terms = " AND ".join(f"all:{word}" for word in words[:max_words])
     scope = " OR ".join(f"cat:{category}" for category in categories)
     return f"({terms}) AND ({scope})"
 
@@ -91,14 +95,18 @@ class ArxivClient:
     ) -> list[ArxivPaper]:
         """Return up to limit papers in the categories that match the keywords, best match first.
 
-        One request, no paging. An empty list when the keywords hold no usable word. With
-        `since`, papers last updated before it are dropped after the request (so fewer than
-        `limit` may come back).
+        When no paper holds every word, one more request asks for the first two only (the first
+        keywords name the subject). No paging. An empty list when the keywords hold no usable
+        word. With `since`, papers last updated before it are dropped after the request (so
+        fewer than `limit` may come back).
         """
         query = arxiv_search_query(keywords, categories)
         if query is None:
             return []
         page = await self._page(query, ("relevance", "descending"), 0, limit)
+        shorter = arxiv_search_query(keywords, categories, FALLBACK_SEARCH_WORDS)
+        if not page.papers and shorter is not None and shorter != query:
+            page = await self._page(shorter, ("relevance", "descending"), 0, limit)
         papers = page.papers[:limit]
         return [p for p in papers if since is None or p.updated >= since]
 

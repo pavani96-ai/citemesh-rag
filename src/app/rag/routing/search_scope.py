@@ -25,7 +25,7 @@ COMMON_WORDS = frozenset(
 def search_options(
     decision: RouteDecision, documents: list[DocumentSummary], question: str
 ) -> dict[str, Any]:
-    """Return the SearchIn fields the decision sets: multihop and the named document.
+    """Return the SearchIn fields the decision sets: multihop, overview, and the named document.
 
     A multistep question is never narrowed: its other steps may be about other documents.
     """
@@ -34,6 +34,7 @@ def search_options(
         named = named_document(decision, documents, question)
     return {
         "multihop": decision.multihop,
+        "overview": decision.overview,
         "document_id": named,
     }
 

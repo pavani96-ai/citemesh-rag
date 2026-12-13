@@ -339,3 +339,9 @@ def test_after_a_delegation_the_loop_answers_when_papers_were_found() -> None:
 def test_ten_papers_are_suggested_by_default(agent_settings: Settings) -> None:
     """The paper asked about ranked 6th on arXiv, so a list of five left it out."""
     assert agent_settings.agent_max_new_papers == 10
+
+
+def test_a_shorter_search_requires_only_the_first_words() -> None:
+    """The fallback query keeps the subject's words and drops the rest."""
+    query = arxiv_search_query("Toolformer language models tools", ["cs.CL"], 2)
+    assert query == "(all:toolformer AND all:language) AND (cat:cs.CL)"

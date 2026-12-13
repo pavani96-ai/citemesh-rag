@@ -1469,8 +1469,24 @@ details.run > summary.run-head::-webkit-details-marker {
   border-color: var(--ink);
 }
 
+/* One line per earlier question, about four in view, so the answer stays near the top. */
 ul.ask-chips[aria-label="Earlier questions"] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 0.35rem;
+  max-height: 9rem;
   margin-top: 0.9rem;
+  /* Room for the focus outline, which a scrolling box would otherwise cut off. */
+  padding: 4px;
+  overflow-y: auto;
+}
+
+ul.ask-chips[aria-label="Earlier questions"] button {
+  width: 100%;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ask-panels {
@@ -1637,4 +1653,11 @@ ul.ask-chips[aria-label="Earlier questions"] {
 
 .answer-table th {
   background: var(--accent-soft);
+}
+
+.answer-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
 }

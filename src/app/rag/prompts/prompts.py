@@ -196,6 +196,19 @@ ANSWER_RAIL_CRITERIA = {
 }
 # Multihop is its own choice, not a route label: as a label it split hybrid's probability
 # (router confidence 0.18 to 0.47 on novel questions, 2026-12-08). "yes" turns up the graph.
+# A question about every file at once (2026-12-13): search returns the passages closest to the
+# words, which left files out, so the answer reads the opening of each file instead.
+OVERVIEW_INSTRUCTIONS = (
+    "Does the question ask about all the files of the collection at once, such as what each "
+    "one is about?"
+)
+OVERVIEW_CRITERIA = {
+    "no": "No: about a topic, a fact, one document, or a few named ones",
+    "yes": (
+        "Yes: it asks for an overview of the whole collection, or what each or every file or "
+        "document is or contains"
+    ),
+}
 MULTIHOP_INSTRUCTIONS = "Does the answer need facts linked across several places in the text?"
 MULTIHOP_CRITERIA = {
     "no": "No: one fact, or facts found together in one place",
@@ -290,6 +303,26 @@ REWRITE_PROMPT = (
 )
 
 
+# Whether a follow-up needs a rewrite at all (app/utils/standalone.py, asked of TypeSafe).
+STANDALONE_INSTRUCTIONS = (
+    "A question arrives during a chat about a collection of documents and tables. Decide whether "
+    "it can be understood with no earlier message."
+)
+STANDALONE_CRITERIA = {
+    "standalone": (
+        "Names what it is about (the file, thing, person, year, or measure), so a search for its "
+        "words alone would find the right content; or asks about the collection or its files as "
+        "a whole"
+    ),
+    "follow_up": (
+        "Needs the earlier chat: it says it, they, their, there, that, this, those, the same, or "
+        "the other one, leaves out what it is about, continues the last question (and, what "
+        "about, why), asks to try again, or is vague about data (which is best, how are we "
+        "doing)"
+    ),
+}
+
+
 # Corrective check of a multihop question's passages (rag/services/sufficiency.py; owner,
 # 2026-12-11; replaces the question split of 2026-12-08). 2026-12-08: on seven novel questions the
 # passage one part needed ranked 44 to past 200 for the whole question and 1 to 7 when that part
@@ -322,6 +355,8 @@ SQL_PROMPT = (
     "prefix.\n"
     "- Write one SELECT (WITH is fine). No other statement types and no semicolon-separated "
     "statements.\n"
+    "- Always divide by NULLIF(divisor, 0), so a row with a zero divisor gives no value "
+    "instead of an error.\n"
     "- A child table joins to its parent table on source_row (shown next to each child table). "
     "A record's list items, such as a patient's visits or an order's items, are rows in the "
     "child table. Separate main tables join on shared columns, such as an ID or code.\n"

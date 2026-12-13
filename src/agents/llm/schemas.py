@@ -82,12 +82,6 @@ class ClassifyAnswers(SystemOneResponse):
     route: ChoiceAnswer
 
 
-class StandaloneAnswers(SystemOneResponse):
-    """The decision model's reply: whether a question needs the earlier conversation."""
-
-    alone: ChoiceAnswer
-
-
 @dataclass(frozen=True)
 class ResearchModels:
     """The models of the graded loop: a small one to classify and rewrite, one to answer, and

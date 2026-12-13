@@ -213,6 +213,25 @@ async def _finish_turn(
     )
 
 
+async def cached_turn_events(
+    settings: Settings, conversation_id: UUID, question: str, hit: models.CachedAnswer
+) -> AsyncIterator[str]:
+    """Send a stored answer as one chat turn and save it (it was checked before storing)."""
+    yield chat_stream.sse_frame("conversation", {"conversation_id": str(conversation_id)})
+    yield chat_stream.sse_frame("delta", {"text": hit.answer})
+    citations = [passage.model_dump(mode="json") for passage in hit.sources]
+    try:
+        message_id = await persist_turn(
+            settings, conversation_id, question, hit.answer, citations
+        )
+    except psycopg.Error:
+        yield chat_stream.sse_frame("error", {"detail": prompts.SAVE_FAILED})
+        return
+    yield chat_stream.sse_frame(
+        "done", {"message_id": message_id, "answer": hit.answer, "citations": citations}
+    )
+
+
 async def _open_turn(
     db: AsyncDb, body: models.ChatIn, collection_id: UUID, workspace_id: str,
     settings: Settings, user_id: UUID,

@@ -377,10 +377,11 @@ export default function AskPage() {
 
           {runs.length > 1 ? (
             <ul className="ask-chips" aria-label="Earlier questions">
-              {runs.map((run) => (
+              {[...runs].reverse().map((run) => (
                 <li key={run.id}>
                   <button
                     type="button"
+                    title={run.question}
                     aria-pressed={run.id === activeId}
                     onClick={() => { setActiveId(run.id); setSelected(null); }}
                   >

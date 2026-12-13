@@ -54,15 +54,15 @@ async def converse(
 
 
 async def test_memory_calls_are_skipped_or_bounded(agent_settings: Settings) -> None:
-    """No history means no model call; a summary over the word cap or a long question is refused."""
+    """No history means no model call; a long summary is cut and a long question is refused."""
     quiet = ScriptedLlm()
     question, cost = await history.condense_question(quiet, "What is CRAG?", "", [], agent_settings)
     assert (question, cost, quiet.prompts) == ("What is CRAG?", 0.0, [])
 
     turns = [Turn(question="a?", answer="b")]
     long_summary = ScriptedLlm(schemas.HistorySummary(summary="word " * 500))
-    with pytest.raises(ModelOutputError):
-        await history.summarize_turns(long_summary, "", turns, agent_settings)
+    folded, _ = await history.summarize_turns(long_summary, "", turns, agent_settings)
+    assert len(folded.split()) == agent_settings.agent_summary_max_words
     long_question = ScriptedLlm(schemas.StandaloneQuestion(question="x" * 5000))
     with pytest.raises(ModelOutputError):
         await history.condense_question(long_question, "and it?", "", turns, agent_settings)
@@ -115,7 +115,7 @@ async def test_a_failed_summary_keeps_every_turn_for_the_next_try(
     """If the summary call fails the answer stands and no turn is dropped."""
     settings = agent_settings.model_copy(update={"agent_history_turns": 1})
     grader = ScriptedLlm(
-        grade(1, 2, 3), schemas.HistorySummary(summary="word " * 500),
+        grade(1, 2, 3), schemas.HistorySummary(summary=" "),
         schemas.StandaloneQuestion(question="Q2 standalone?"), grade(1, 2, 3),
     )
     writer = ScriptedLlm(written("A1 [1]."), written("A2 [1]."))
@@ -422,3 +422,11 @@ async def test_an_answer_stopped_by_a_cap_is_remembered(agent_settings: Settings
     saved = (await graph.aget_state({"configurable": {"thread_id": str(conversation)}})).values
     assert [turn.question for turn in saved["history"]] == ["What is CRAG?"]
     assert saved["history"][0].answer == done[-1].answer.text[:settings.agent_history_answer_chars]
+
+
+def test_a_long_summary_is_cut_at_a_sentence() -> None:
+    """A summary over the word limit keeps its whole sentences, not nothing."""
+    assert history.cut_words("One two. Three four five.", 4) == "One two."
+    assert history.cut_words("one  two\nthree", 5) == "one two three"
+    assert history.cut_words("one two three", 2) == "one two"
+    assert history.cut_words("A b. C d. E f", 4) == "A b. C d."

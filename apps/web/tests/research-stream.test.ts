@@ -99,7 +99,7 @@ test("citations become the chat's cited passages with their text", () => {
 
 test("a cap shows a note; a finished run shows none", () => {
   assert.equal(limitNote(null), null);
-  assert.match(limitNote("rewrites") ?? "", /rewrite limit/);
+  assert.equal(limitNote("rewrites"), null);
   assert.match(limitNote("steps") ?? "", /steps limit/);
   assert.equal(limitNote("blocked"), null);
   assert.equal(limitNote("not_research"), null);

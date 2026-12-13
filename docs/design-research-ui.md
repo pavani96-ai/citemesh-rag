@@ -70,8 +70,9 @@ the first event the line reads "Starting the research run".
   file, page, and a link to the original page. A collapsed "Research run" line shows steps and
   time.
 - **Limited:** a note under the answer when a cap stopped the run ("This run stopped at its
-  rewrite limit; the answer uses the passages found so far."). The note text comes from the
-  service, not the browser.
+  steps limit; the answer uses the passages found so far."). The rewrite limit shows no note:
+  the answer already says what was not found. The browser writes the note from the service's cap
+  name.
 - **Nothing found:** the service's text ("No passages in this collection match the question."),
   no citations.
 - **Error:** the message in an alert under the box, the question back in the box (as in chat).
@@ -100,6 +101,8 @@ one more model call).
 - **Answers:** each side's text with `[n]` buttons that open the shared source panel, then
   "Sources: N via RAG, M via Mesh" and the time of the slower side.
 - **One side failing** shows its message in its own card; the other side still answers.
+- **Earlier questions** are one line each, newest first, about four in view; the list scrolls and
+  the full text is on hover, so the answer stays near the top.
 - **Ask runs are kept in the tab (owner, 2026-12-11):** the finished Unified ask runs (latest 20) and the QueryMesh conversation ID are kept per collection in the tab's sessionStorage, so a reload or a move to another page shows them without asking the model again; sign-out clears them.
 - **Research conversations are saved on the server (owner, 2026-12-12):** the sidebar lists them by title, like Chat; opening one shows each question with its step trail, answer, sources, and suggested papers. "New question" starts a new one; delete asks first, on the page itself since a browser can block a popup.
 

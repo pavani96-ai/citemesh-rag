@@ -79,9 +79,10 @@ async def test_a_chat_is_named_after_its_stream_and_only_when_saved(monkeypatch)
     """The title call needs the saved answer of a `done` frame; a failed turn asks nothing."""
     named = AsyncMock()
     monkeypatch.setattr(conversation_titles, "name_new_conversation", named)
-    await routes._name_conversation(SETTINGS, uuid4(), "q", {})
+    await routes._after_turn(SETTINGS, uuid4(), "q", {}, "hybrid", None)
     named.assert_not_awaited()
-    await routes._name_conversation(SETTINGS, uuid4(), "q", {"answer": "a"})
+    saved = {"answer": "a", "citations": []}
+    await routes._after_turn(SETTINGS, uuid4(), "q", saved, "hybrid", None)
     assert named.await_args.args[2:] == ("q", "a")
 
 

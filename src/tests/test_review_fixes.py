@@ -28,7 +28,7 @@ def test_a_multistep_question_is_not_narrowed_to_one_document(monkeypatch) -> No
     """Its steps may need other documents; other routes keep the named one."""
     monkeypatch.setattr(search_scope, "named_document", lambda *args: "doc-1")
     for route, expected in (("hybrid", "doc-1"), ("multistep", None)):
-        decision = SimpleNamespace(route=route, multihop=False)
+        decision = SimpleNamespace(route=route, multihop=False, overview=False)
         assert search_scope.search_options(decision, [], "q")["document_id"] == expected
 
 

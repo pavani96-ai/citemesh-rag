@@ -50,12 +50,22 @@ export type TextBlock = { table: string[][] } | { text: string };
 /** The cells of one "| a | b |" line. */
 function tableCells(line: string): string[] {
   const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return inner.split("|").map((cell) => cell.trim());
+  return inner.split(/(?<!\\)\|/).map((cell) => cell.trim().replaceAll("\\|", "|"));
+}
+
+/**
+ * A "|---|" line. Right under the header any number of dashes counts; further down it takes three
+ * or a colon, so a data row of blanks or single dashes is not mistaken for one.
+ */
+function isDivider(cells: string[], line: number): boolean {
+  const marked = cells.filter((cell) => cell !== "");
+  const pattern = line === 1 ? /^:?-+:?$/ : /^(-{3,}|:-+:?|-+:)$/;
+  return marked.length > 0 && marked.every((cell) => pattern.test(cell));
 }
 
 /** Rows of equal width, without the "|---|" lines, which a parsed passage can repeat. */
 function tableRows(lines: string[]): string[][] {
-  const rows = lines.map(tableCells).filter((row) => !row.every((cell) => /^:?-*:?$/.test(cell)));
+  const rows = lines.map(tableCells).filter((row, line) => !isDivider(row, line));
   const width = Math.max(0, ...rows.map((row) => row.length));
   return rows.map((row) => [...row, ...Array<string>(width - row.length).fill("")]);
 }

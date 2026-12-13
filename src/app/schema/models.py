@@ -124,6 +124,9 @@ class SearchIn(BaseModel):
     multihop: bool = False
     # Search only this ready document (the router sets it when the question names a document).
     document_id: UUID | None = None
+    # Set by the router for a question about every file at once: the passages are the opening
+    # of each ready document, with no search. /search ignores it.
+    overview: bool = False
 
 
 class HistoryMessage(BaseModel):
@@ -184,6 +187,15 @@ class ExecutedQuery(BaseModel):
     sql: str
     columns: list[str]
     rows: list[list[Any]]
+
+
+class CachedAnswer(BaseModel):
+    """What the document routes keep in the exact-match answer cache."""
+
+    answer: str
+    sources: list[CitedPassage]
+    route: Literal["hybrid", "sql", "summary"]
+    executed_sql: list[ExecutedQuery] = Field(default_factory=list)
 
 
 class Answer(BaseModel):
@@ -420,7 +432,14 @@ class RouteAnswers(SystemOneResponse):
     document: ChoiceAnswer | None = None
     multihop: ChoiceAnswer | None = None
     whole_document: ChoiceAnswer | None = None
+    overview: ChoiceAnswer | None = None
     injection: ChoiceAnswer | None = None
+
+
+class StandaloneAnswers(SystemOneResponse):
+    """The decision model's reply: whether a question needs the earlier conversation."""
+
+    alone: ChoiceAnswer
 
 
 class AnswerRailAnswers(SystemOneResponse):
@@ -445,6 +464,8 @@ class RouteDecision(BaseModel):
     dataset_number: int | None = None
     # sql only: a second table the one query joins with the first (1-based, like dataset_number).
     join_dataset_number: int | None = None
+    # hybrid only: the question is about every file at once.
+    overview: bool = False
     document_number: int | None = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     reason: str = Field(default="", max_length=300)

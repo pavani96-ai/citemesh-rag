@@ -156,7 +156,7 @@ question ─► cache? ──hit──► answer
               │ research question
               ▼
      Retrieval.search ─► Grader ── enough ──► Synthesizer ─► citation check ─► answer
-              ▲             │ rewrite (≤ 2)
+              ▲             │ rewrite (≤ 1)
               └─────────────┤
                             │ discover (≤ 1)
                             ▼  A2A peer delegation, no supervisor hop
@@ -165,7 +165,7 @@ question ─► cache? ──hit──► answer
 
 - Simple lookups go straight to `ask`: the RAG already routes, retrieves, and cites, so a second answer would only add cost.
 - Research questions run the graded loop on raw passages (`search`), never `ask`, so one question never pays for two answers.
-- Caps (settings): rewrites 2, discovery 1, new papers 5 suggested per question (the user picks which to add; 20 queued a day), `AGENT_MAX_STEPS` 14 (12 was too tight once discovery was added: two rewrites and one discovery take 12 steps before the answer), `AGENT_MAX_TOOL_CALLS` 20, `AGENT_MAX_COST_USD` 0.50. When a cap is hit, answer with what passed grading and say what is missing.
+- Caps (settings): rewrites 1 (2 until 2026-12-13), discovery 1, new papers 5 suggested per question (the user picks which to add; 20 queued a day), `AGENT_MAX_STEPS` 14 (12 was too tight once discovery was added: with two rewrites, one rewrite more than now, and one discovery took 12 steps before the answer), `AGENT_MAX_TOOL_CALLS` 20, `AGENT_MAX_COST_USD` 0.50. When a cap is hit, answer with what passed grading and say what is missing.
 
 ### Shared state
 

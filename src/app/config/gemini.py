@@ -4,6 +4,7 @@ QueryMesh agents get one, so they cannot drift apart.
 The SDK retries a passing failure (GENERATION_RETRY_ATTEMPTS in all), so no call site loops.
 """
 
+from google import genai
 from google.genai import types
 from llama_index.llms.google_genai import GoogleGenAI
 
@@ -74,4 +75,17 @@ def build_gemini(
         )
     raise ModelNotConfiguredError(
         "Set GOOGLE_CLOUD_PROJECT and Vertex AI credentials, or GEMINI_API_KEY."
+    )
+
+
+def build_genai_client(settings: Settings, timeout_ms: int) -> genai.Client:
+    """Return the Google client for calls the model wrapper has no method for (prompt caches),
+    with the same account choice, retry rule, and timeout as build_gemini."""
+    options = types.HttpOptions(timeout=timeout_ms, retry_options=retry_options(settings))
+    key = settings.gemini_api_key.get_secret_value().strip()
+    if key and not settings.gemini_vertex:
+        return genai.Client(api_key=key, http_options=options)
+    return genai.Client(
+        vertexai=True, project=settings.google_cloud_project,
+        location=settings.google_cloud_location, http_options=options,
     )

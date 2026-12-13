@@ -23,7 +23,9 @@ SMALL_TALK_ITEM = (
     r"(?:h+i+|hel+o+|hey+|hiya|yo|sup|howdy|namaste|good (?:morning|afternoon|evening|night)"
     r"|how are (?:you|u)(?: doing| today)?|how r u|what'?s up|whats up|thanks?(?: a lot| so much)?"
     r"|thank (?:you|u)(?: so much| very much)?|thx|ty|bye+|goodbye|see (?:you|u)(?: later)?"
-    r"|ok(?:ay)?|k|cool|nice|great|got it|fine|good|alright|lol|hmm+)"
+    r"|ok(?:ay)?|k|cool|nice|great|got it|fine|good|alright|lol|hmm+"
+    r"|that(?: really)? (?:helped|helps)(?: a lot)?"
+    r"|that(?:'?s| is| was)(?: very| really| so)? (?:helpful|useful|great|good|clear))"
 )
 SMALL_TALK = re.compile(rf"{SMALL_TALK_ITEM}(?:\s+(?:{SMALL_TALK_ITEM}|there|again|all|everyone))*")
 

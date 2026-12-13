@@ -345,14 +345,30 @@ def _decimal_text(value: Decimal) -> str:
 
 
 def format_result(result: QueryResult) -> str:
-    """Write the result as text: a value, one value per line, or `column: value` lines."""
+    """Write the result as text: a value, one value per line, one row as `column: value`
+    pairs, or several rows of several columns as a Markdown table."""
     if len(result.columns) == 1:
         lines = [format_value(row[0]) for row in result.rows]
+    elif len(result.rows) > 1:
+        lines = _markdown_table(result.columns, result.rows)
     else:
         lines = [_result_row_text(result.columns, row) for row in result.rows]
     if result.truncated:
-        lines.append(f"(showing the first {len(result.rows)} rows)")
+        # The blank line keeps the note out of the table above it.
+        lines += ["", f"(showing the first {len(result.rows)} rows)"]
     return "\n".join(lines)
+
+
+def _markdown_table(columns: list[str], rows: list[tuple[Any, ...]]) -> list[str]:
+    """Write a header row, the divider line, and one line per result row."""
+    body = [_table_line([format_value(cell) for cell in row]) for row in rows]
+    return [_table_line(columns), "|---" * len(columns) + "|", *body]
+
+
+def _table_line(cells: list[str]) -> str:
+    """Write one table line, keeping a pipe or a line break inside its own cell."""
+    safe = (" ".join(cell.splitlines()).replace("|", "\\|") for cell in cells)
+    return f"| {' | '.join(safe)} |"
 
 
 def _result_row_text(columns: list[str], row: tuple[Any, ...]) -> str:

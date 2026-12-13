@@ -14,6 +14,7 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from app.api import (
+    answer_cache,
     answer_pipeline,
     auth,
     collection_delete,
@@ -278,7 +279,7 @@ async def search_collection(
 ) -> list[models.Passage]:
     """Rank passages from ready documents: semantic and keyword search, then reranking."""
     await auth.authorize_collection(db, collection_id, user_id)
-    body = answer_pipeline.mask_request(body, settings)
+    body = answer_pipeline.mask_request(body, settings).model_copy(update={"overview": False})
     trace = _trace("search-passages", body.query, collection_id, user_id, None)
     with _ended_on_error(trace), trace.active():
         passages = await search_reranked(db, collection_id, body, embedder, settings)
@@ -315,6 +316,14 @@ async def ask_collection(
         history, summary = await answer_pipeline.ask_history(
             db, settings, body, collection_id, user_id
         )
+        # Evals ask for contexts and always run; a follow-up is never cached.
+        key = None
+        if not (history or summary or include_contexts):
+            key = await answer_cache.cache_key(
+                db, settings, collection_id, "ask", body.query, body.top_k
+            )
+        if hit := await answer_cache.cached(settings, key):
+            return _cached_answer(trace, hit, include_sql)
         catalog = await question_router.collection_catalog(db, collection_id, settings)
         question = await rewrite_question(settings, body.query, history, summary, catalog)
         asked = models.SearchIn(query=question, top_k=body.top_k)
@@ -323,6 +332,9 @@ async def ask_collection(
                 db, embedder, collection_id, asked, include_contexts, settings
             )
         answer = await _checked_answer(settings, body.query, answer)
+        await answer_cache.store(
+            settings, key, answer.answer, answer.sources, answer.route or "hybrid", queries
+        )
     _record_outcome(trace, answer.route or "hybrid", answer_outcome(answer.answer))
     trace.end(
         answer.answer,
@@ -383,6 +395,18 @@ async def _resumed(first: str, rest: AsyncGenerator[str]) -> AsyncIterator[str]:
         await rest.aclose()
 
 
+def _cached_answer(
+    trace: tracing.RequestTrace, hit: models.CachedAnswer, include_sql: bool
+) -> models.Answer:
+    """Return the stored answer and end the trace, marked as a cache hit."""
+    _record_outcome(trace, hit.route, answer_outcome(hit.answer))
+    trace.end(hit.answer, metadata={"route": hit.route, "cache_hit": True})
+    return models.Answer(
+        answer=hit.answer, sources=hit.sources, route=hit.route,
+        executed_sql=hit.executed_sql if include_sql else None,
+    )
+
+
 def _small_talk_answer(trace: tracing.RequestTrace, reply: str) -> models.Answer:
     """Answer a greeting, thanks, or goodbye politely: no rail, rewrite, router, or search."""
     logger.info("question_small_talk")
@@ -424,6 +448,18 @@ async def chat_stream(
         )
     trace.set_session(str(turn.conversation_id))
     with _ended_on_error(trace), trace.active():
+        key = None
+        first = not (turn.history or turn.summary)
+        if first and small_talk_reply(body.query) is None:
+            key = await answer_cache.cache_key(
+                db, settings, collection_id, "chat", body.query
+            )
+        if hit := await answer_cache.cached(settings, key):
+            trace.annotate({"route": hit.route, "cache_hit": True})
+            events = answer_pipeline.cached_turn_events(
+                settings, turn.conversation_id, body.query, hit
+            )
+            return _chat_response(settings, events, hit.route, trace, turn, body.query)
         question, search, routed = await _route_turn(
             db, embedder, collection_id, body, settings, turn
         )
@@ -439,19 +475,27 @@ async def chat_stream(
         db, embedder, collection_id, workspace_id, body, settings, user_id, turn, search, routed,
         clock,
     )
-    saved: dict[str, str] = {}
+    return _chat_response(settings, events, route, trace, turn, body.query, key)
+
+
+def _chat_response(
+    settings: Settings, events: AsyncIterator[str], route: str, trace: tracing.RequestTrace,
+    turn: answer_pipeline.ChatTurn, query: str, cache_key: str | None = None,
+) -> StreamingResponse:
+    """Stream a chat turn's events; store its answer when cache_key is given."""
+    saved: dict = {}
     return StreamingResponse(
         trace.stream(_counted(events, route, trace, saved)), media_type="text/event-stream",
         headers={"cache-control": "no-cache"},
-        # Runs after the stream has closed, so the title's model call never holds the answer.
+        # Runs after the stream has closed, so neither the title nor the cache holds the answer.
         background=BackgroundTask(
-            _name_conversation, settings, turn.conversation_id, body.query, saved
+            _after_turn, settings, turn.conversation_id, query, saved, route, cache_key
         ),
     )
 
 
 async def _counted(
-    frames: AsyncIterator[str], route: str, trace: tracing.RequestTrace, saved: dict[str, str]
+    frames: AsyncIterator[str], route: str, trace: tracing.RequestTrace, saved: dict
 ) -> AsyncIterator[str]:
     """Pass a chat turn's frames through, recording its outcome from the done or error frame.
 
@@ -461,20 +505,27 @@ async def _counted(
         event, data = _final_frame(frame)
         if event == "done":
             saved["answer"] = str(data.get("answer", ""))
+            saved["citations"] = data.get("citations", [])
             _record_outcome(trace, route, answer_outcome(saved["answer"]))
         elif event == "error":
             _record_outcome(trace, route, "error")
         yield frame
 
 
-async def _name_conversation(
-    settings: Settings, conversation_id: UUID, question: str, saved: dict[str, str]
+async def _after_turn(
+    settings: Settings, conversation_id: UUID, question: str, saved: dict, route: str,
+    cache_key: str | None,
 ) -> None:
-    """Title a new chat once its turn is saved; a turn that failed saved nothing."""
-    if "answer" in saved:
-        await conversation_titles.name_new_conversation(
-            settings, conversation_id, question, saved["answer"]
-        )
+    """Cache the answer and title a new chat once the turn is saved; a failed turn saved
+    nothing."""
+    if "answer" not in saved:
+        return
+    await answer_cache.store(
+        settings, cache_key, saved["answer"], saved["citations"], route
+    )
+    await conversation_titles.name_new_conversation(
+        settings, conversation_id, question, saved["answer"]
+    )
 
 
 def _final_frame(frame: str) -> tuple[str, dict]:
