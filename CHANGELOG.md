@@ -37,9 +37,11 @@ Read at the start of every session. One line per decision. Full details, measure
 - **Ask page (owner):** earlier questions are one line each, newest first, in a short scrolling list.
 - **One rewrite (owner):** `AGENT_MAX_REWRITES` 2 to 1; in 3 of 3 questions the second rewrite kept no new passage. Changed mid-eval: rows up to X03 ran with 2.
 
+- **Google Drive import (owner):** pick files in Google's picker (`drive.file` scope), the API downloads them and they are ingested like uploads; re-import to pick up a change, no sync (`POST /collections/{id}/uploads/drive`, `rag/providers/drive.py`). Built and tested with a fake Drive; **not yet run against real Google** (APIs, API key and consent scope still to set up, see `readme.md`).
+
 ## Next
 
-1. Google Drive import: design with the owner first.
+1. Google Drive import: enable the APIs and check it in the browser.
 2. Images and figures in answers.
 
 ## Open items

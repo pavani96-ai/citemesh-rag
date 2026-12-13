@@ -215,6 +215,16 @@ Research and Ask need the gateway, which `make up` starts (`make research-up` st
 
 **Sign-in (optional locally).** With no client ID the web app has no sign-in and the API acts as its dev user. To turn sign-in on, create an OAuth client ID (type "Web application", with the web app's address as an authorized JavaScript origin) in Google Cloud Console, then set the same ID as `GOOGLE_OAUTH_CLIENT_ID` (API) and `NEXT_PUBLIC_GOOGLE_CLIENT_ID` (web, read at build time, so rebuild the web image). Set `GATEWAY_REQUIRE_SIGN_IN=true` to make the gateway refuse requests without a token. The signed-in user also needs a row in `workspace_members` to see collections (nothing creates it automatically yet). This path has not been run against a real Google client yet.
 
+**Add from Google Drive (optional).** The documents panel can copy files picked in Drive; they are ingested like uploads (Docs, Sheets and Slides become `.docx`, `.xlsx`, `.pptx`; nothing is synced). Enable the Drive and Picker APIs, create a browser API key restricted to the Picker API and to the web app's address, add the `drive.file` scope to the OAuth consent screen, and set `NEXT_PUBLIC_GOOGLE_CLIENT_ID`, `NEXT_PUBLIC_GOOGLE_API_KEY` and `NEXT_PUBLIC_GOOGLE_PROJECT_NUMBER` before building the web image. With any of them empty the button is hidden.
+
+```bash
+gcloud services enable drive.googleapis.com picker.googleapis.com
+gcloud services api-keys create --display-name=rag-drive-picker \
+  --api-target=service=picker.googleapis.com \
+  --allowed-referrers="http://localhost:3000/*,http://127.0.0.1:3000/*"
+gcloud projects describe "$(gcloud config get-value project)" --format='value(projectNumber)'
+```
+
 ---
 
 ## Engineering decisions
