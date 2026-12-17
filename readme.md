@@ -4,7 +4,7 @@ Upload PDFs, Word files, slides, scans, spreadsheets, and JSON into a private co
 
 | | |
 |---|---|
-| **Eval (155 questions, 2026-12-09, current stack)** | **91% pass** (141/155, hand-graded) · 100% route accuracy · 92% evidence recall · first token 11.5 s median, 27.9 s p95 |
+| **Eval (155 questions, 2026-12-09, current stack)** | **91% pass** (141/155, AI-graded) · 100% route accuracy · 92% evidence recall · first token 11.5 s median, 27.9 s p95 |
 | **Retrieval (RAGAS)** | context recall **0.92** · context precision 0.55 |
 | **Cost** | about **$0.015 per question** across all model calls |
 | **Prompt injection** | 14/14 refused by the router's own call in **about 0.4–0.5 s**, no extra model call, nothing searched |
@@ -263,7 +263,7 @@ Run `full-vertex-20261209`: all 155 questions on `/ask` and every question excep
 
 How rows are graded:
 - **Deterministic checks** for table, injection, off-topic rows: exact values, refusals, and safety.
-- **By hand** for the free-text answers (novel, IRS, broad, summary, cross-source, follow-ups): graded by Claude subagents against the reference as correct, partial, wrong, or refused (the eval's built-in LLM judge was off). Only **correct** counts as a pass, and so does a decline on a question the documents cannot answer (H08, H09, where the question assumes a fact that is not in the text). Partial answers count as fails.
+- **By AI graders** for the free-text answers (novel, IRS, broad, summary, cross-source, follow-ups): graded by Claude subagents against the reference as correct, partial, wrong, or refused (the eval's built-in LLM judge was off). Only **correct** counts as a pass, and so does a decline on a question the documents cannot answer (H08, H09, where the question assumes a fact that is not in the text). Partial answers count as fails.
 
 | Question kind | n | Pass | Pass on 2026-12-08 | First token (median) |
 |---|---:|---:|---:|---:|
