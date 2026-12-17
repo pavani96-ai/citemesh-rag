@@ -1,4 +1,4 @@
-# Private Document Workspace: production-grade RAG
+# CiteMesh: production-grade RAG with cited answers
 
 Upload PDFs, Word files, slides, scans, spreadsheets, and JSON into a private collection, then ask questions in a chat. Answers from documents cite the exact passages and pages they came from. Answers from tables are **computed with SQL**, never guessed by the model. Questions that need both a document and a table are planned and answered in steps. A second app in the same repo, QueryMesh, is an arXiv research assistant that reads the same collections through the HTTP API.
 
