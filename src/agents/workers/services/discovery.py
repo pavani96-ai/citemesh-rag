@@ -1,8 +1,8 @@
-"""The discovery worker: find papers the collection lacks on arXiv and hand them to Ingestion.
+"""The discovery worker: find papers the collection lacks on arXiv and suggest them.
 
 A small-model call writes the search keywords, arXiv is searched (one request, scoped to
-ARXIV_CATEGORIES), papers the registry already holds are dropped, and the rest are passed to the
-ingestion worker over A2A with the budget left. A failed arXiv search queues nothing and is
+ARXIV_CATEGORIES), papers the registry already holds are dropped, and the rest go back to the
+user to pick from; nothing is queued here (owner, 2026-12-12). A failed arXiv search is
 logged, not raised: the loop goes on with the passages it has. arXiv text never reaches a model
 prompt, so a hostile abstract cannot steer the loop.
 """
@@ -12,10 +12,11 @@ from opentelemetry import trace
 from agents.exceptions import ArxivError
 from agents.llm.client import AgentLlm
 from agents.llm.grading import write_arxiv_query
-from agents.llm.prompts import CATEGORY_OUT_OF_SCOPE, PAPER_LABEL
+from agents.llm.prompts import CATEGORY_OUT_OF_SCOPE, PAPER_URL
 from agents.papers.arxiv.models import ArxivPaper, split_ref
 from agents.papers.discovery import Discovery
 from agents.papers.registry import not_ingested
+from agents.supervisor.state import SuggestedPaper
 from agents.workers import contracts
 from agents.workers.runtime import BoundSkill, Caller
 from agents.workers.services.reconcile import reconcile_collection
@@ -26,9 +27,10 @@ logger = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 
 
-def paper_label(paper: ArxivPaper) -> str:
-    """Return what the user sees for a queued paper: title, arXiv ID with version, and its page."""
-    return PAPER_LABEL.format(title=paper.title, versioned_id=paper.versioned_id)
+def suggestion(paper: ArxivPaper) -> SuggestedPaper:
+    """Return what the user sees for a found paper: its ID with version, title, and page."""
+    url = PAPER_URL.format(versioned_id=paper.versioned_id)
+    return SuggestedPaper(arxiv_id=paper.versioned_id, title=paper.title, url=url)
 
 
 class DiscoveryWorker:
@@ -74,7 +76,7 @@ class DiscoveryWorker:
         return contracts.GetPaperReport(paper=paper)
 
     async def find(self, task: contracts.FindTask) -> contracts.FindReport:
-        """Search arXiv for what is missing and have the new papers queued; return what to show."""
+        """Search arXiv for what is missing and return the new papers; nothing is queued."""
         keywords, cost = await write_arxiv_query(
             self._llm, task.question, task.missing, self._settings
         )
@@ -89,17 +91,11 @@ class DiscoveryWorker:
         checks = await reconcile_collection(self._peers, task.budget, task.collection_id)
         async with await self._discovery.open_registry() as registry:
             new = not_ingested(found, await registry.held(task.collection_id))
+        new = [paper for paper in new if not checks.holds(paper)]
         new = new[: self._settings.agent_max_new_papers]
         trace.get_current_span().set_attribute("discovery.found", len(found))
-        if not new:
-            return contracts.FindReport(found=len(found), cost_usd=cost)
-        queue = contracts.QueueTask(
-            budget=task.budget.after(1 + checks, cost), collection_id=task.collection_id, papers=new
-        )
-        queued = await self._peers.call(contracts.QUEUE_PAPERS, queue)
-        logger.info("discovery_searched", found=len(found), queued=len(queued.queued))
+        logger.info("discovery_searched", found=len(found), suggested=len(new))
         return contracts.FindReport(
-            found=len(found), queued_papers=[paper_label(paper) for paper in queued.queued],
-            cost_usd=cost + queued.cost_usd,
-            tool_calls_used=1 + checks + queued.tool_calls_used,
+            found=len(found), suggested=[suggestion(paper) for paper in new], cost_usd=cost,
+            tool_calls_used=checks.tool_calls,
         )

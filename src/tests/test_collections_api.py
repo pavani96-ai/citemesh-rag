@@ -13,6 +13,7 @@ from app.api.main import app
 from app.config.settings import get_settings
 from app.db import collections as collection_db
 from app.db import document_removal
+from app.db.connection import get_db
 from app.db.jobs import RetryCandidate
 from app.rag.storage.document_storage import LocalStorage
 from app.schema import models
@@ -26,7 +27,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(
         auth, "collection_membership", aresult(lambda conn, cid, uid: (str(uuid4()), "owner"))
     )
-    app.dependency_overrides[routes.get_db] = lambda: None
+    app.dependency_overrides[get_db] = lambda: None
     app.dependency_overrides[routes.get_storage] = lambda: LocalStorage(tmp_path)
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -98,6 +99,7 @@ def _fake_removal(monkeypatch: pytest.MonkeyPatch, status: str, calls: list[str]
     key = "collections/c/originals/abc.pdf"
     candidate = RetryCandidate("d", "w", "paper.pdf", "hash", key, status)
     monkeypatch.setattr(document_delete, "find_retry_candidate", aresult(lambda *a: candidate))
+    monkeypatch.setattr(document_delete, "fail_abandoned", aresult(lambda *a: None))
 
     class FakeChunks:
         """Records the chunk delete."""
@@ -159,6 +161,7 @@ def test_delete_unknown_document_is_404(
 ) -> None:
     """A document that is not in the collection gives 404."""
     monkeypatch.setattr(document_delete, "find_retry_candidate", aresult(lambda *a: None))
+    monkeypatch.setattr(document_delete, "fail_abandoned", aresult(lambda *a: None))
     assert client.delete(f"/collections/{uuid4()}/documents/{uuid4()}").status_code == 404
 
 
@@ -168,6 +171,7 @@ def _fake_collection_removal(monkeypatch: pytest.MonkeyPatch, status: str, calls
         document_id=uuid4(), filename="a.pdf", status=status, updated_at="2026-12-11T00:00:00Z"
     )
     monkeypatch.setattr(collection_delete, "list_documents", aresult(lambda *a: [item]))
+    monkeypatch.setattr(collection_delete, "fail_abandoned", aresult(lambda *a: None))
 
     async def one(db, storage, settings, collection_id, document_id) -> None:
         """Record the document delete."""

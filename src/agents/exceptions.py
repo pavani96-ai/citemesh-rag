@@ -4,14 +4,18 @@
 class ModelOutputError(Exception):
     """The model's reply did not match its schema, or ended before it was complete."""
 
-    def __init__(self, stage: str) -> None:
-        """Name the stage whose reply was unusable (never the reply: it holds user text)."""
+    def __init__(self, stage: str, cost_usd: float = 0.0) -> None:
+        """Name the stage whose reply was unusable (never the reply: it holds user text), and
+        what the call cost when that is known."""
         super().__init__(f"{stage}: the model reply did not match its schema")
         self.stage = stage
+        self.cost_usd = cost_usd
 
 
 class CitationError(Exception):
     """The drafted answer cites a number that is not a passage it was given, or cites nothing."""
+
+    cost_usd: float = 0.0  # what the rejected draft cost
 
 
 class BudgetExceededError(Exception):

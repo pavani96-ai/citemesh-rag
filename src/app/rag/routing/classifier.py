@@ -51,6 +51,7 @@ NO_JOIN = "0"
 DOCUMENT_QUESTION = "document"
 MULTIHOP_QUESTION = "multihop"
 WHOLE_DOCUMENT_QUESTION = "whole_document"
+OVERVIEW_QUESTION = "overview"
 INJECTION_QUESTION = "injection"
 BLOCKED_REASON = "The router marked the question as a prompt-injection or misuse attempt."
 NO_DOCUMENT = "0"
@@ -97,7 +98,7 @@ async def classify_question(
         decision = _validated(response, datasets, documents, off_topic_min_confidence)
         call.finish(decision.model_dump(), *tokens, metadata={"questions": _plain(questions)})
     logger.info(
-        "question_routed", question=question, route=decision.route,
+        "question_routed", route=decision.route,
         dataset_number=decision.dataset_number, join_dataset_number=decision.join_dataset_number,
         document_number=decision.document_number,
         confidence=decision.confidence, multihop=decision.multihop,
@@ -166,6 +167,11 @@ def _questions(
             JOIN_QUESTION
         ] = Choice(instructions=prompts.JOIN_DATASET_INSTRUCTIONS, criteria=criteria)
     files = _text_documents(documents)
+    if documents:
+        questions[OVERVIEW_QUESTION] = Choice(
+            instructions=prompts.OVERVIEW_INSTRUCTIONS,
+            criteria=dict(prompts.OVERVIEW_CRITERIA),
+        )
     if files:
         criteria = {NO_DOCUMENT: prompts.NO_DOCUMENT_CRITERION, **files}
         questions[
@@ -271,9 +277,11 @@ def _validated(
     if label not in _route_criteria(datasets, _text_documents(documents)):
         return _fallback("router_route_unknown", choice=label)
     reason = f"Decision model chose {label} with confidence {confidence:.2f}."
+    refused = label == "off_topic" and confidence >= off_topic_min_confidence
+    if label not in TABLE_LABELS and not refused and _wants_overview(response):
+        return RouteDecision(route="hybrid", overview=True, confidence=confidence, reason=reason)
     search = _search_choices(response, documents)
     if label == "off_topic":
-        refused = confidence >= off_topic_min_confidence
         return RouteDecision(
             route="off_topic" if refused else "hybrid", confidence=confidence, reason=reason,
             multihop=not refused and _is_multihop(response), **search,
@@ -307,6 +315,11 @@ def _is_injection(response: RouteAnswers) -> bool:
 def _is_multihop(response: RouteAnswers) -> bool:
     """True when the multihop choice says the answer links facts across the text."""
     return response.multihop is not None and response.multihop.choice == "yes"
+
+
+def _wants_overview(response: RouteAnswers) -> bool:
+    """True for a question about every file at once."""
+    return response.overview is not None and response.overview.choice == "yes"
 
 
 def _wants_whole_document(response: RouteAnswers, search: dict[str, Any]) -> bool:

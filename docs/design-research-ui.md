@@ -24,7 +24,7 @@ sketch below predates the menu: read its left column as the page's own session s
 |                     |                                                  |                |
 | [ New question ]    |  You asked                                       | [Open page 7 ] |
 |                     |  How does RAPTOR differ from Self-RAG?           |                |
-| This session        |                                                  |                |
+| Conversations       |                                                  |                |
 |                     |  Researching                          12.4 s     |                |
 |                     |   o  Searched: 8 passages    [........]          |                |
 |                     |   |  Checked: kept 3 of 8    [###.....]          |                |
@@ -70,8 +70,9 @@ the first event the line reads "Starting the research run".
   file, page, and a link to the original page. A collapsed "Research run" line shows steps and
   time.
 - **Limited:** a note under the answer when a cap stopped the run ("This run stopped at its
-  rewrite limit; the answer uses the passages found so far."). The note text comes from the
-  service, not the browser.
+  steps limit; the answer uses the passages found so far."). The rewrite limit shows no note:
+  the answer already says what was not found. The browser writes the note from the service's cap
+  name.
 - **Nothing found:** the service's text ("No passages in this collection match the question."),
   no citations.
 - **Error:** the message in an alert under the box, the question back in the box (as in chat).
@@ -100,13 +101,10 @@ one more model call).
 - **Answers:** each side's text with `[n]` buttons that open the shared source panel, then
   "Sources: N via RAG, M via Mesh" and the time of the slower side.
 - **One side failing** shows its message in its own card; the other side still answers.
-- **Kept in the tab, not on the server (owner, 2026-12-11):** the finished runs (question, steps,
-  answer and the cited passages, latest 20) and the conversation ID are kept per collection in the
-  tab's sessionStorage, so a reload or a move to another page shows the earlier answers instead of
-  asking the model again, and the screen matches what QueryMesh remembers. A run still working is
-  not kept. "New question" clears them for the collection; sign-out clears every collection's.
-  They go when the tab closes. The conversation ID is shared with the Unified ask page, the runs
-  are not. This replaces the earlier rule that answers are not saved.
+- **Earlier questions** are one line each, newest first, about four in view; the list scrolls and
+  the full text is on hover, so the answer stays near the top.
+- **Ask runs are kept in the tab (owner, 2026-12-11):** the finished Unified ask runs (latest 20) and the QueryMesh conversation ID are kept per collection in the tab's sessionStorage, so a reload or a move to another page shows them without asking the model again; sign-out clears them.
+- **Research conversations are saved on the server (owner, 2026-12-12):** the sidebar lists them by title, like Chat; opening one shows each question with its step trail, answer, sources, and suggested papers. "New question" starts a new one; delete asks first, on the page itself since a browser can block a popup.
 
 Left out of the mockup because the backend has no data for it: the Auto route / Vector / Keyword /
 Graph chips and the weight bar (the API sends no per-question weights), a single merged answer,
@@ -123,7 +121,7 @@ events, the same framing as chat:
 | Event | Data |
 |---|---|
 | `status` | `{ "step": "start" \| "retrieve" \| "grade" \| "rewrite", "text": string, "next": step, "found": int \| null, "kept": int \| null }` (a finished step and the one that runs next; `text` is counts only) |
-| `done` | `{ "answer": string, "citations": [{ "marker", "chunk_id", "document_id", "filename", "page", "text" }], "limited_by": string \| null, "trace_id": string }` |
+| `done` | `{ "answer": string, "citations": [{ "marker", "chunk_id", "document_id", "filename", "page", "text" }], "limited_by": string \| null, "trace_id": string, "suggested_papers": [{ "arxiv_id", "title", "url" }] }` |
 | `error` | `{ "detail": string }` |
 
 `text` in a citation is the passage the answer cites, so the source panel needs no second call.
@@ -134,7 +132,10 @@ Passage and answer text is data, never markup: the browser renders it as text.
 - **Saved history.** QueryMesh stores none (owner, 2026-12-09), and the RAG has no route to save an
   agent-written turn yet; the sidebar lists this browser session's questions only.
 - **Sign-in.** The gateway has no auth locally; milestone 7 adds the same sign-in as the RAG.
-- **Discovery.** A "fetch new papers" step joins the timeline when the grader asks for new papers
-  (built 2026-12-10): the `status` event has `step` "discover", with the text "Added N new papers
-  from arXiv" (singular for one) or "No new papers found on arXiv". Ingesting a paper takes tens of seconds, so this
-  step can be the longest one in a run.
+- **Discovery.** A "discover" step joins the timeline when the grader asks for new papers
+  (built 2026-12-10): the `status` event has `step` "discover", with the text "Found N new papers
+  on arXiv" (singular for one) or "No new papers found on arXiv".
+- **Suggested papers (owner, 2026-12-12).** A question adds nothing. The answer lists the papers
+  found, and `components/suggested-papers.tsx` shows them as a tick list, nothing ticked. "Add
+  selected papers" posts `POST /papers/add` with `{ "collection_id", "arxiv_ids" }`; each paper
+  then shows its outcome. A reader is refused (403). The list appears in Research and Unified ask.

@@ -10,8 +10,9 @@ from fastapi.testclient import TestClient
 from app.api import auth
 from app.api import routes as routes
 from app.api.main import app
-from app.api.routes import get_db, get_storage
+from app.api.routes import get_storage
 from app.db import jobs
+from app.db.connection import get_db
 from app.db.jobs import ExistingDocument
 from app.rag.storage.document_storage import LocalStorage
 from app.workers import ingest

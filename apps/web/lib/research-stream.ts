@@ -1,11 +1,10 @@
 /**
  * Reads a QueryMesh research run. The gateway sends server-sent events in the same framing as
- * chat (`status`, `done`, `error`), so the frame parser of chat-stream.ts is reused. Design:
- * docs/design-research-ui.md.
+ * chat (`status`, `delta`, `answer`, `done`, `error`), so the frame parser of chat-stream.ts is
+ * reused. Design: docs/design-research-ui.md.
  */
 
-import type { CitedPassage } from "./api";
-import { errorMessage } from "./api";
+import { type ChatMessage, type CitedPassage, errorMessage } from "./api";
 import { authedFetch, handleUnauthorized } from "./auth";
 import { type StreamEvent, parseFrames } from "./chat-stream";
 
@@ -42,19 +41,68 @@ export interface ResearchCitation {
   text: string;
 }
 
+/** One arXiv paper a run found and did not add. */
+export interface SuggestedPaper {
+  /** With its version, e.g. 2411.00002v1. */
+  arxiv_id: string;
+  title: string;
+  url: string;
+}
+
+export type AddOutcome =
+  | "queued"
+  | "already_held"
+  | "not_found"
+  | "out_of_scope"
+  | "cap_reached"
+  | "lookup_failed";
+
+export interface AddResult {
+  arxiv_id: string;
+  outcome: AddOutcome;
+}
+
+const ADD_NOTES: Record<AddOutcome, string> = {
+  queued: "Queued. It is searchable in a few minutes.",
+  already_held: "Already added or waiting to download.",
+  cap_reached: "A paper limit is reached. Nothing was added.",
+  lookup_failed: "arXiv did not answer. Try again.",
+  not_found: "arXiv has no such paper.",
+  out_of_scope: "Outside this service's subject areas.",
+};
+
 export interface ResearchDone {
   answer: string;
   citations: ResearchCitation[];
   /** The cap that stopped the run (for example "rewrites"), or null when it finished. */
   limited_by: string | null;
   trace_id: string;
+  /** Papers the user may add; missing in a run saved before suggestions existed. */
+  suggested_papers?: SuggestedPaper[];
   /** Send this with the next question so the run keeps the conversation's history. */
   conversation_id?: string;
+  /** False when the turn could not be saved in the conversation history. */
+  saved?: boolean;
 }
 
 export interface ResearchHandlers {
   onStatus: (status: ResearchStatus) => void;
   onDone: (done: ResearchDone) => void;
+  /** The next words of the answer being written; null means discard what was shown. */
+  onDelta?: (text: string | null) => void;
+}
+
+/** The draft answer after one more `delta` event. */
+export function nextDraft(draft: string, delta: string | null): string {
+  return delta === null ? "" : draft + delta;
+}
+
+/**
+ * The draft as shown: without citation markers, whose numbers change once the answer is checked
+ * (including one that has only half arrived).
+ */
+export function draftText(draft: string): string {
+  return draft.replace(/[ \t]*\[\d+(?:\s*,\s*\d+)*\]/g, "").replace(/[ \t]*\[[\d, ]*$/, "");
 }
 
 /** One line of the run timeline: a finished step, or the step that is running now. */
@@ -163,16 +211,55 @@ export function limitNote(limitedBy: string | null): string | null {
   if (limitedBy === null) {
     return null;
   }
-  if (limitedBy === "blocked" || limitedBy === "not_research") {
+  if (limitedBy === "blocked" || limitedBy === "not_research" || limitedBy === "unclear") {
     return null; // the answer text already says why the question was not run
   }
-  if (limitedBy === "papers") {
-    return "New papers were queued for ingestion. Ask again once they are indexed.";
-  }
   if (limitedBy === "rewrites") {
-    return "This run stopped at its rewrite limit; the answer uses the passages found so far.";
+    return null; // the answer text already says what the passages did not cover
+  }
+  if (limitedBy === "papers") {
+    return "Some of the answer may be in papers you have not added.";
   }
   return `This run stopped at its ${limitedBy} limit; the answer uses the passages found so far.`;
+}
+
+/** The papers a finished run suggests; none for a run saved before they existed. */
+export function suggestions(done: ResearchDone): SuggestedPaper[] {
+  return done.suggested_papers ?? [];
+}
+
+/** The answer without its bulleted copy of the suggested papers: the page lists them to tick. */
+export function answerText(done: ResearchDone): string {
+  const ids = suggestions(done).map((paper) => `(arXiv:${paper.arxiv_id},`);
+  if (ids.length === 0) {
+    return done.answer;
+  }
+  const listed = (line: string) => line.startsWith("- ") && ids.some((id) => line.includes(id));
+  const kept = done.answer.split("\n").filter((line) => !listed(line));
+  return kept.join("\n").replace(/may cover (it|what is missing):/, "may cover $1 (listed below).");
+}
+
+/** What to tell the user about one paper they asked to add. */
+export function addOutcomeNote(outcome: AddOutcome): string {
+  return ADD_NOTES[outcome];
+}
+
+/** Ask the gateway to add the picked papers; resolves with each one's outcome. */
+export async function addPapers(
+  base: string,
+  body: { collection_id: string; arxiv_ids: string[] },
+  fetchImpl: typeof fetch = fetch,
+): Promise<AddResult[]> {
+  const init = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  };
+  const response = await authedFetch(`${base}/papers/add`, init, fetchImpl);
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  return ((await response.json()) as { results: AddResult[] }).results;
 }
 
 /** Send one event to the matching handler. An `error` event becomes a thrown Error. */
@@ -180,7 +267,10 @@ export function dispatchResearchEvent(event: StreamEvent, handlers: ResearchHand
   const { data } = event;
   if (event.event === "status") {
     handlers.onStatus(data as unknown as ResearchStatus);
-  } else if (event.event === "done") {
+  } else if (event.event === "delta") {
+    handlers.onDelta?.((data.text ?? null) as string | null);
+  } else if (event.event === "answer" || event.event === "done") {
+    // `answer` arrives as soon as the answer is checked; `done` repeats it once it is saved.
     handlers.onDone(data as unknown as ResearchDone);
   } else if (event.event === "error") {
     // The gateway sends the RAG's refusal of the token as status 401 (or 403) in the event.
@@ -245,12 +335,12 @@ export interface ResearchRun {
   question: string;
   statuses: ResearchStatus[];
   done: ResearchDone | null;
+  /** The answer's words so far, shown until `done` is set. */
+  draft?: string;
   startedAt: number;
   elapsedMs: number | null;
 }
 
-/** sessionStorage key prefix of a collection's finished runs (owner, 2026-12-11). */
-export const RUNS_KEY_PREFIX = "knowledge-studio.mesh-runs.";
 /** sessionStorage key prefix of a collection's finished Unified ask runs (owner, 2026-12-11). */
 export const ASK_RUNS_KEY_PREFIX = "knowledge-studio.ask-runs.";
 /** A tab keeps this many of the latest finished runs; older ones drop off. */
@@ -262,55 +352,28 @@ export interface KeyedStorage extends ConversationStorage {
   key(index: number): string | null;
 }
 
-/** True when a parsed value has the fields of a finished run. */
-function isStoredRun(value: unknown): value is ResearchRun {
-  const run = value as Partial<ResearchRun> | null;
-  return (
-    typeof run === "object" &&
-    run !== null &&
-    typeof run.id === "number" &&
-    typeof run.question === "string" &&
-    Array.isArray(run.statuses) &&
-    typeof run.done === "object" &&
-    run.done !== null &&
-    typeof run.done.answer === "string" &&
-    Array.isArray(run.done.citations)
-  );
-}
-
-/** The collection's finished runs kept for this tab (oldest first); empty when none or unreadable. */
-export function loadRuns(
-  collectionId: string,
-  storage: ConversationStorage | null = browserStorage(),
-): ResearchRun[] {
-  try {
-    const parsed: unknown = JSON.parse(storage?.getItem(RUNS_KEY_PREFIX + collectionId) ?? "[]");
-    return Array.isArray(parsed) ? parsed.filter(isStoredRun) : [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Keep the collection's latest finished runs for this tab so the list and answers survive a
- * reload. A run still working is not kept. A full storage drops the oldest runs until it fits.
- */
-export function saveRuns(
-  collectionId: string,
-  runs: ResearchRun[],
-  storage: ConversationStorage | null = browserStorage(),
-): void {
-  const key = RUNS_KEY_PREFIX + collectionId;
-  let kept = runs.filter((run) => run.done !== null).slice(-MAX_STORED_RUNS);
-  while (kept.length > 0) {
-    try {
-      storage?.setItem(key, JSON.stringify(kept));
-      return;
-    } catch {
-      kept = kept.slice(1);
+/** The runs of a saved conversation, oldest first: each question with its saved answer. */
+export function runsFromMessages(messages: ChatMessage[]): ResearchRun[] {
+  const runs: ResearchRun[] = [];
+  let question = "";
+  for (const message of messages) {
+    if (message.role === "user") {
+      question = message.content;
+    } else if (question && message.research) {
+      const { statuses, elapsed_ms: elapsedMs, ...record } = message.research;
+      const startedAt = Date.parse(message.created_at);
+      runs.push({
+        id: runs.length + 1,
+        question,
+        statuses: statuses as ResearchStatus[],
+        done: { ...record, answer: message.content },
+        startedAt,
+        elapsedMs,
+      });
+      question = "";
     }
   }
-  storage?.removeItem(key);
+  return runs;
 }
 
 /** Forget every collection's conversation ID and kept runs (sign-out). */
@@ -319,7 +382,6 @@ export function forgetResearchSession(storage: KeyedStorage | null = browserStor
   for (let index = 0; storage && index < storage.length; index += 1) {
     const key = storage.key(index);
     if (
-      key?.startsWith(RUNS_KEY_PREFIX) ||
       key?.startsWith(ASK_RUNS_KEY_PREFIX) ||
       key?.startsWith(CONVERSATION_KEY_PREFIX)
     ) {
@@ -351,6 +413,11 @@ export async function streamResearch(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let answered = false;
+  const take = (event: StreamEvent): void => {
+    dispatchResearchEvent(event, handlers);
+    answered ||= event.event === "answer" || event.event === "done";
+  };
   for (;;) {
     const { done, value } = await reader.read();
     if (done) {
@@ -359,7 +426,10 @@ export async function streamResearch(
     buffer += decoder.decode(value, { stream: true });
     const parsed = parseFrames(buffer);
     buffer = parsed.rest;
-    parsed.events.forEach((event) => dispatchResearchEvent(event, handlers));
+    parsed.events.forEach(take);
   }
-  parseFrames(`${buffer}\n\n`).events.forEach((event) => dispatchResearchEvent(event, handlers));
+  parseFrames(`${buffer}\n\n`).events.forEach(take);
+  if (!answered) {
+    throw new Error("The research run stopped before it finished. Please ask again.");
+  }
 }

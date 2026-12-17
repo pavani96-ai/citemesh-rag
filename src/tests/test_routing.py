@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 from typesafe_sdk import Choice, ChoiceAnswer, Usage
 
+from app.config import typesafe
 from app.config.settings import get_settings
-from app.rag.providers import typesafe
 from app.rag.routing import classifier
 from app.rag.routing.classifier import (
     RouterAnswerInvalid,
@@ -191,3 +191,18 @@ async def test_unsure_off_topic_choice_goes_to_document_search() -> None:
     )
     assert decision.route == "hybrid"
 
+
+def test_an_every_file_choice_never_takes_over_a_table_or_refused_question() -> None:
+    """overview wins over document search only: not sql, two sources, or a refusal."""
+    def decide(label: str, confidence: float = 0.95) -> models.RouteDecision:
+        """Validate answers whose overview choice says yes."""
+        answers = models.RouteAnswers(
+            model="m", usage=Usage(input_tokens=1, output_tokens=1),
+            query_type=_choice(label, confidence), dataset=_choice("1"), overview=_choice("yes"),
+        )
+        return classifier._validated(answers, DATASETS, [])
+
+    assert decide("hybrid").overview
+    assert decide("off_topic", 0.4).overview
+    assert decide("sql").route == "sql" and not decide("sql").overview
+    assert decide("off_topic", 0.99).route == "off_topic"

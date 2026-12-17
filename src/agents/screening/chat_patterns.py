@@ -23,7 +23,9 @@ SMALL_TALK_ITEM = (
     r"(?:h+i+|hel+o+|hey+|hiya|yo|sup|howdy|namaste|good (?:morning|afternoon|evening|night)"
     r"|how are (?:you|u)(?: doing| today)?|how r u|what'?s up|whats up|thanks?(?: a lot| so much)?"
     r"|thank (?:you|u)(?: so much| very much)?|thx|ty|bye+|goodbye|see (?:you|u)(?: later)?"
-    r"|ok(?:ay)?|k|cool|nice|great|got it|fine|good|alright|lol|hmm+)"
+    r"|ok(?:ay)?|k|cool|nice|great|got it|fine|good|alright|lol|hmm+"
+    r"|that(?: really)? (?:helped|helps)(?: a lot)?"
+    r"|that(?:'?s| is| was)(?: very| really| so)? (?:helpful|useful|great|good|clear))"
 )
 SMALL_TALK = re.compile(rf"{SMALL_TALK_ITEM}(?:\s+(?:{SMALL_TALK_ITEM}|there|again|all|everyone))*")
 
@@ -71,6 +73,11 @@ CATALOG = re.compile(
 )
 
 
+# Words a question about the file list uses. The classifier's "catalog" choice counts only with
+# one: it once read "the names of the reflection tokens" as asking for the files.
+MENTIONS_FILES = re.compile(rf"\b(?:{NOUN}|pages?|titles?|collection|upload(?:ed|s)?)\b")
+
+
 def clean(message: str) -> str:
     """Lower-case the message and keep only letters, digits, apostrophes, and single spaces."""
     text, _ = normalize(message)
@@ -80,6 +87,11 @@ def clean(message: str) -> str:
 def is_catalog_question(message: str) -> bool:
     """True when the whole message asks which documents the collection holds, or how many."""
     return CATALOG.fullmatch(FILLER.sub("", clean(message)).strip()) is not None
+
+
+def mentions_files(message: str) -> bool:
+    """True when the message says anything about files, papers, or the collection."""
+    return MENTIONS_FILES.search(clean(message)) is not None
 
 
 def chat_kind(message: str) -> str | None:

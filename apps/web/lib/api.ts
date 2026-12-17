@@ -28,8 +28,29 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   citations: CitedPassage[];
+  /** Set on a saved research answer only. */
+  research?: SavedResearch | null;
   created_at: string;
 }
+
+/** What a saved research answer shows beside its text (mirrors the API's ResearchRecord). */
+export interface SavedResearch {
+  citations: {
+    marker: number;
+    chunk_id: string;
+    document_id: string;
+    filename: string;
+    page: number;
+    text: string;
+  }[];
+  statuses: { step: string; text: string; next: string; found: number | null; kept: number | null }[];
+  suggested_papers: { arxiv_id: string; title: string; url: string }[];
+  limited_by: string | null;
+  trace_id: string;
+  elapsed_ms: number;
+}
+
+export type ConversationKind = "chat" | "research";
 
 export interface ConversationSummary {
   id: string;
@@ -84,11 +105,25 @@ export async function errorMessage(response: Response): Promise<string> {
   return `Request failed (${response.status}).`;
 }
 
+/** A failed request, with the HTTP status so a caller can tell "gone" from "try again". */
+export class ApiError extends Error {
+  /** Keep the readable message and the response status. */
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+/** How long after a first answer its short title is expected to be saved. */
+export const TITLE_REFRESH_MS = 6000;
+
 /** Send a request and parse the JSON response, or throw with a readable message. */
 async function requestJson<T>(url: string, init: RequestInit): Promise<T> {
   const response = await authedFetch(url, init);
   if (!response.ok) {
-    throw new Error(await errorMessage(response));
+    throw new ApiError(await errorMessage(response), response.status);
   }
   return (await response.json()) as T;
 }
@@ -128,6 +163,20 @@ export async function uploadFiles(
   });
 }
 
+/** Have the API copy files picked in Google Drive. One result per file, like an upload. */
+export async function importFromDrive(
+  base: string,
+  collectionId: string,
+  accessToken: string,
+  fileIds: string[],
+): Promise<UploadResult[]> {
+  return requestJson<UploadResult[]>(`${base}/collections/${collectionId}/uploads/drive`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ access_token: accessToken, file_ids: fileIds }),
+  });
+}
+
 /** Queue indexing for one stored upload. One request per file keeps failures per file. */
 export async function ingestUpload(
   base: string,
@@ -164,6 +213,21 @@ export async function listCollections(
     return [];
   }
   return requestJson<CollectionSummary[]>(`${base}/workspaces/${workspaceId}/collections`, {});
+}
+
+/**
+ * Run `load`, and after each failure wait the next of `delaysMs` and run it again. Throws the
+ * last error once the delays run out. Covers the seconds an API restart takes.
+ */
+export async function loadWithRetry<T>(load: () => Promise<T>, delaysMs: number[]): Promise<T> {
+  for (const delay of delaysMs) {
+    try {
+      return await load();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  return load();
 }
 
 /** Return the title of one collection in the workspace, or "" when it is not listed. */
@@ -228,12 +292,14 @@ export async function askCollection(
   });
 }
 
-/** List the user's saved conversations in the collection, newest first. */
+/** List the user's saved chat or research conversations in the collection, newest first. */
 export async function listConversations(
   base: string,
   collectionId: string,
+  kind: ConversationKind = "chat",
 ): Promise<ConversationSummary[]> {
-  return requestJson<ConversationSummary[]>(`${base}/collections/${collectionId}/conversations`, {});
+  const url = `${base}/collections/${collectionId}/conversations?kind=${kind}`;
+  return requestJson<ConversationSummary[]>(url, {});
 }
 
 /** Load one conversation with its messages and citations. */

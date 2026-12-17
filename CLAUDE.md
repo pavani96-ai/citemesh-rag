@@ -16,6 +16,7 @@ At the end of each session, add a dated entry to CHANGELOG.md. Move entries that
 - Pass a milestone's acceptance checks before reporting it done; keep its checkboxes unchecked until then.
 - Extend earlier interfaces rather than replacing them.
 - When a design decision changes, update the relevant doc in the same change.
+- After a code fix or change, run the `regression-checker` agent (`.claude/agents/`) before reporting it done (owner, 2026-12-12).
 - Report verification gaps and blockers first.
 
 ## Layout
@@ -27,16 +28,16 @@ At the end of each session, add a dated entry to CHANGELOG.md. Move entries that
 - `src/app/schema/models.py`: every Pydantic request, response, and provider payload model
 - `src/app/db/`: the `AsyncDb` wrapper for the API and the sync `Db` for the worker (`database.py`: `query`, `query_one`, `query_value`, `execute`, `transaction()`, the same on both, `await`ed on `AsyncDb`; `connect_async_db` and the `get_db` dependency open an `AsyncDb`, `connect_db` a `Db`), migration runner, SQL migrations (`db/migrations/`), and conversation queries (`conversations.py`); original-file storage in `src/app/rag/storage/document_storage.py`; `src/app/observability/`: `logs.py` (`start_log_context`, `log_context_value`), `metrics.py` (instruments, gauges, `llm_usage`), `tracing.py` (OpenTelemetry, Langfuse, stage timing, captured SQL); `src/app/utils/`: `chat_stream.py`, `fingerprint.py`, `retry.py`, `eval_answers.py`, `eval_sql.py`
 - `src/app/mcp/`: MCP server (`server.py`) over a typed client of the HTTP API (`client.py`), served over streamable HTTP by the `mcp` Compose service (`http://mcp:8765/mcp` on the `rag-mcp` network)
-- `src/agents/`: QueryMesh, the arXiv research assistant (LangGraph), merged into this repo on 2026-12-08 (owner). It reaches the RAG over HTTP only, never `app.rag`, `app.db`, or `app.api`; it shares `app.config.settings`, `app.config.gemini` (`build_gemini`, the one Gemini model builder, owner 2026-12-11), and `app.observability`. Folders:
+- `src/agents/`: QueryMesh, the arXiv research assistant (LangGraph), merged into this repo on 2026-12-08 (owner). It reaches the RAG over HTTP only, never `app.rag`, `app.db`, or `app.api`; it shares `app.config.settings`, `app.config.gemini` (`build_gemini`, the one Gemini model builder, owner 2026-12-11), `app.observability`, and `app.guardrails` (the synthesizer refuses what the RAG would refuse, 2026-12-12). Folders:
   - `exceptions.py`: every agent exception (`RagError`, `ArxivError`, `ModelOutputError`, `CitationError`, `BudgetExceededError`, `WorkerError`); the RAG's are in `app/exception_handling/`
-  - `supervisor/`: the graph (`research.py`: build, stream, routing; `graph.py`: first graph and cited-answer helpers; `state.py`: `MeshState`, `CitedAnswer`; `schemas.py`: `ResearchStatus`, `ResearchDone`)
+  - `supervisor/`: the graph (`research.py`: build, stream, routing; `graph.py`: first graph and cited-answer helpers; `state.py`: `MeshState`, `CitedAnswer`; `memory.py`: the summary of older turns, made beside the graph; `schemas.py`: `ResearchStatus`, `ResearchDone`)
   - `workers/`: milestone 4, skills `fastmcp` and `a2a-sdk`. `contracts/` (every skill declared once, a file per worker), `services/` (the five worker classes), `runtime/` (budget, failures, `LocalMesh`), `transport/` (`server/`: MCP + A2A service; `mcp_client.py`, `a2a_client.py`), `directory.py`, `wiring.py`, `serve.py`
   - `cache/`: `answer_cache.py`, the gateway's exact-match answer cache in Redis (milestone 5); `schemas.py` (`CachedRun`, what it stores)
   - `llm/`: model calls: `client.py`, `factory.py`, `grading.py` (grader, rewrite, classify, arXiv keywords), `synthesis.py` (answer and citation check), `history.py` (conversation memory: condense a follow-up, summarize older turns), `schemas.py` (model reply schemas, `Reply`, `ResearchModels`), `prompts.py` (all prompt and user-facing text, and the citation-marker regexes)
   - `screening/`: the question screen (`screen.py`, `injection_patterns.py`, `chat_patterns.py`, `rails/` for NeMo Guardrails)
   - `papers/`: `arxiv/` (arXiv client), `registry.py` (the `agents.papers` table, own schema and role `agents_rw`; owner, 2026-12-09: the one place agents open their own database connection), `discovery.py` (arXiv client + registry opener shared by the discovery and ingestion workers), `ingestion.py` (download and index a PDF), `schemas.py` (`IngestOutcome`), `pending.py` (the queue task), `scheduler.py` (Celery beat: the daily fetch and the queue)
   - `retrieval/`: RAG HTTP client, mirrored models, auth; `middleware/`: caps, retries, arXiv throttle
-  - `interfaces/`: `cli.py` (`make ask`), `gateway.py` (the web app's `POST /query/stream`), `schemas.py` (the gateway's request body), `ingest_cli.py` (`make ingest`); `evaluation/`: `eval_cli.py`, `eval_report.py` (`make agent-eval`)
+  - `interfaces/`: `cli.py` (`make ask`), `gateway.py` (the web app's `POST /query/stream`, and `POST /papers/add` for the suggested papers a user picks), `schemas.py` (the gateway's request bodies), `ingest_cli.py` (`make ingest`); `evaluation/`: `eval_cli.py`, `eval_report.py` (`make agent-eval`), `live_cli.py` (`make agent-e2e`)
   - Plan: docs/plan.md "QueryMesh"; contracts: docs/architecture.md "QueryMesh agents". Tests are `src/tests/test_agent_*.py`; `test_agent_rag_contract.py` checks the mirrored models against the API schema, so an API model change may need `agents/retrieval/models.py` updated too.
 - `src/tests/`, `ops/api.Dockerfile`: API image (build context is `src/`)
 - `evals/`, `ops/`, `infra/terraform/`
@@ -44,9 +45,10 @@ At the end of each session, add a dated entry to CHANGELOG.md. Move entries that
 ## Commands
 
 - `make env`: create `.env` from `.env.example` (then fill in the placeholders)
-- `make up` / `make down` / `make logs`: local stack via Compose (API on 127.0.0.1:8000, Flower on 127.0.0.1:5555), then the QueryMesh gateway and workers (`make research-up`, 127.0.0.1:8100; owner, 2026-12-11)
+- `make up` / `make down` / `make logs`: local stack via Compose (API on 127.0.0.1:8000, Flower on 127.0.0.1:5555), then the QueryMesh gateway, workers, and the `arxiv-daily` beat that ingests queued papers (`make research-up`, 127.0.0.1:8100; owner, 2026-12-11)
 - `make check`: lint and tests for the API and agents, and typecheck and build for the web, all in Docker
 - `make ask Q="..." [COLLECTION_ID=<uuid>]`: ask the QueryMesh agents one question against the running API
+- `make agent-e2e COLLECTION_ID=<uuid> [AGENT_ARGS="--kind lookup"]`: watch the question set run through the gateway, stopping at the first problem (needs `make research-up`; real models)
 - `make ingest COLLECTION_ID=<uuid> [INGEST_ARGS="..."]`: fetch recent arXiv papers and ingest them through the running API
 
 ## Conventions

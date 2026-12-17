@@ -8,18 +8,23 @@ import { test } from "node:test";
 
 import {
   type ResearchStatus,
+  addOutcomeNote,
+  addPapers,
+  answerText,
   citedPassages,
   dispatchResearchEvent,
+  draftText,
+  nextDraft,
   lastGrade,
   limitNote,
-  MAX_STORED_RUNS,
   clearConversation,
   forgetResearchSession,
   loadConversation,
-  loadRuns,
+  runsFromMessages,
   meshChip,
   saveConversation,
-  saveRuns,
+  streamResearch,
+  suggestions,
   timelineLines,
 } from "../lib/research-stream";
 
@@ -94,11 +99,36 @@ test("citations become the chat's cited passages with their text", () => {
 
 test("a cap shows a note; a finished run shows none", () => {
   assert.equal(limitNote(null), null);
-  assert.match(limitNote("rewrites") ?? "", /rewrite limit/);
+  assert.equal(limitNote("rewrites"), null);
   assert.match(limitNote("steps") ?? "", /steps limit/);
   assert.equal(limitNote("blocked"), null);
   assert.equal(limitNote("not_research"), null);
-  assert.match(limitNote("papers") ?? "", /queued for ingestion/);
+  assert.equal(limitNote("unclear"), null);
+  assert.match(limitNote("papers") ?? "", /papers you have not added/);
+});
+
+test("the draft grows word by word and a discard empties it", () => {
+  assert.equal(nextDraft(nextDraft("", "Self-RAG "), "critiques."), "Self-RAG critiques.");
+  assert.equal(nextDraft("Self-RAG", null), "");
+});
+
+test("the draft is shown without citation numbers, even one still arriving", () => {
+  assert.equal(draftText("A claim [2]. Another [1, 3]."), "A claim. Another.");
+  assert.equal(draftText("A claim [1"), "A claim");
+  assert.equal(draftText("A claim ["), "A claim");
+});
+
+test("delta goes to its handler and an early answer is handled as the answer", () => {
+  const seen: (string | null)[] = [];
+  const handlers = {
+    onStatus: () => undefined,
+    onDelta: (text: string | null) => seen.push(text),
+    onDone: () => seen.push("done"),
+  };
+  dispatchResearchEvent({ event: "delta", data: { text: "Hi" } }, handlers);
+  dispatchResearchEvent({ event: "delta", data: { text: null } }, handlers);
+  dispatchResearchEvent({ event: "answer", data: {} }, handlers);
+  assert.deepEqual(seen, ["Hi", null, "done"]);
 });
 
 test("status and done go to their handlers; an error event throws its message", () => {
@@ -106,6 +136,7 @@ test("status and done go to their handlers; an error event throws its message", 
   const handlers = {
     onStatus: (status: ResearchStatus) => seen.push(status.step),
     onDone: () => seen.push("done"),
+    onDelta: () => seen.push("delta"),
   };
   dispatchResearchEvent({ event: "status", data: { ...SEARCHED } }, handlers);
   dispatchResearchEvent({ event: "done", data: {} }, handlers);
@@ -147,7 +178,7 @@ test("a collection's conversation ID is kept across the sign-in screen, and a ba
   assert.equal(loadConversation("col-2", storage), undefined);
   values.set("knowledge-studio.mesh-conversation.col-3", "not-an-id");
   assert.equal(loadConversation("col-3", storage), undefined);
-  // "New question" forgets the ID, so the next question starts a new conversation.
+  // "Clear session" forgets the ID, so the next question starts a new conversation.
   clearConversation("col-1", storage);
   assert.equal(loadConversation("col-1", storage), undefined);
 });
@@ -184,39 +215,94 @@ function finishedRun(id: number, answer = "An answer [1].") {
   return { id, question: `q${id}`, statuses: [], done, startedAt: id, elapsedMs: 1200 };
 }
 
-test("finished runs come back after a reload; a working run, bad JSON and bad entries are skipped", () => {
-  const storage = fakeStorage();
-  const working = { ...finishedRun(3), done: null };
-  saveRuns("col-1", [finishedRun(1), finishedRun(2), working], storage);
-  assert.deepEqual(loadRuns("col-1", storage).map((run) => run.id), [1, 2]);
-  assert.equal(loadRuns("col-1", storage)[0].done?.citations[0].text, "passage");
-  assert.deepEqual(loadRuns("col-2", storage), []);
-  storage.values.set("knowledge-studio.mesh-runs.col-3", "{not json");
-  assert.deepEqual(loadRuns("col-3", storage), []);
-  storage.values.set("knowledge-studio.mesh-runs.col-4", JSON.stringify([{ id: 1 }, finishedRun(5)]));
-  assert.deepEqual(loadRuns("col-4", storage).map((run) => run.id), [5]);
-  saveRuns("col-1", [], storage);
-  assert.deepEqual(loadRuns("col-1", storage), []);
+test("a saved conversation comes back as runs with their answers and steps", () => {
+  const research = {
+    citations: finishedRun(1).done.citations,
+    statuses: [{ step: "retrieve", text: "Searched", next: "grade", found: 2, kept: null }],
+    suggested_papers: [],
+    limited_by: null,
+    trace_id: "t",
+    elapsed_ms: 900,
+  };
+  const at = "2026-12-13T00:00:00Z";
+  const runs = runsFromMessages([
+    { id: "1", role: "user", content: "q1", citations: [], created_at: at },
+    { id: "2", role: "assistant", content: "A [1].", citations: [], created_at: at, research },
+    { id: "3", role: "user", content: "unanswered", citations: [], created_at: at },
+  ]);
+  assert.equal(runs.length, 1);
+  assert.deepEqual([runs[0].question, runs[0].elapsedMs], ["q1", 900]);
+  assert.equal(runs[0].done?.answer, "A [1].");
+  assert.equal(runs[0].done?.citations[0].text, "passage");
+  assert.equal(runs[0].statuses[0].step, "retrieve");
 });
 
-test("a tab keeps the latest runs only, and a full storage drops the oldest first", () => {
+test("signing out forgets every collection's conversation but not other keys", () => {
   const storage = fakeStorage();
-  const many = Array.from({ length: MAX_STORED_RUNS + 5 }, (_, index) => finishedRun(index + 1));
-  saveRuns("col-1", many, storage);
-  const kept = loadRuns("col-1", storage);
-  assert.equal(kept.length, MAX_STORED_RUNS);
-  assert.equal(kept[0].id, 6);
-  const small = fakeStorage(JSON.stringify([finishedRun(8), finishedRun(9)]).length);
-  saveRuns("col-1", [finishedRun(7), finishedRun(8), finishedRun(9)], small);
-  assert.deepEqual(loadRuns("col-1", small).map((run) => run.id), [8, 9]);
-});
-
-test("signing out forgets every collection's runs and conversation but not other keys", () => {
-  const storage = fakeStorage();
-  saveRuns("col-1", [finishedRun(1)], storage);
-  saveRuns("col-2", [finishedRun(2)], storage);
   saveConversation("col-1", "3f2b8c1e-5d4a-4b7e-9c61-0a1b2c3d4e5f", storage);
+  storage.values.set("knowledge-studio.ask-runs.col-2", "[]");
   storage.values.set("other.key", "kept");
   forgetResearchSession(storage);
   assert.deepEqual([...storage.values.keys()], ["other.key"]);
+});
+
+test("a run saved before suggestions existed has none", () => {
+  const done = { answer: "A.", citations: [], limited_by: null, trace_id: "t" };
+  const paper = { arxiv_id: "2411.00002v1", title: "A Paper", url: "https://arxiv.org/abs/x" };
+  assert.deepEqual(suggestions(done), []);
+  assert.deepEqual(suggestions({ ...done, suggested_papers: [paper] }), [paper]);
+});
+
+test("each add outcome says what happened", () => {
+  assert.equal(addOutcomeNote("queued"), "Queued. It is searchable in a few minutes.");
+  assert.equal(addOutcomeNote("already_held"), "Already added or waiting to download.");
+  assert.equal(addOutcomeNote("cap_reached"), "A paper limit is reached. Nothing was added.");
+  assert.equal(addOutcomeNote("lookup_failed"), "arXiv did not answer. Try again.");
+  assert.equal(addOutcomeNote("not_found"), "arXiv has no such paper.");
+  assert.equal(addOutcomeNote("out_of_scope"), "Outside this service's subject areas.");
+});
+
+test("adding sends only the picked IDs and returns each outcome", async () => {
+  const sent: { url: string; body: unknown }[] = [];
+  const results = [{ arxiv_id: "2411.00002v1", outcome: "queued" as const }];
+  const fake = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    return new Response(JSON.stringify({ results }), { status: 200 });
+  }) as typeof fetch;
+  const body = { collection_id: "col-1", arxiv_ids: ["2411.00002v1"] };
+  assert.deepEqual(await addPapers("http://gateway.test", body, fake), results);
+  assert.deepEqual(sent, [{ url: "http://gateway.test/papers/add", body }]);
+});
+
+test("the answer does not repeat the papers that are listed to tick", () => {
+  const paper = { arxiv_id: "2411.00002v1", title: "A Paper", url: "https://arxiv.org/abs/x" };
+  const answer =
+    "These arXiv papers may cover it:\n- A Paper (arXiv:2411.00002v1, https://arxiv.org/abs/x)\n" +
+    "Nothing was added. Pick the ones you want added.";
+  const done = { answer, citations: [], limited_by: "papers", trace_id: "t" };
+  assert.equal(
+    answerText({ ...done, suggested_papers: [paper] }),
+    "These arXiv papers may cover it (listed below).\nNothing was added. Pick the ones you want added.",
+  );
+  assert.equal(answerText(done), answer);
+  const bullets = "Two parts:\n- one [1]\n- two [2]";
+  assert.equal(answerText({ ...done, answer: bullets, suggested_papers: [paper] }), bullets);
+});
+
+test("a research stream that ends without an answer is an error", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response('event: status\ndata: {"node":"retrieve"}\n\n', { status: 200 });
+  try {
+    await assert.rejects(
+      streamResearch(
+        "http://gateway",
+        { query: "q", collection_id: "c" },
+        { onStatus: () => undefined, onDone: () => undefined },
+      ),
+      /stopped before it finished/,
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
 });

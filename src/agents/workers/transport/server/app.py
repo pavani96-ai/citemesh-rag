@@ -1,10 +1,12 @@
 """One worker as a service: FastMCP tools, an A2A endpoint and card, and a health route.
 
 `build_worker_app` serves the same skills on both transports from their one declaration: an MCP
-tool per skill at `/mcp/` (stateless streamable HTTP, JSON responses, Host header checked against
-the worker registry), and the A2A JSON-RPC endpoint at `/` with the agent card at
-`/.well-known/agent-card.json`. There is no sign-in of its own: a worker is reachable only from
-the local network (the same rule as `app/mcp`).
+tool per skill at `/mcp/` (stateless streamable HTTP; JSON responses, except the retrieval and
+synthesizer workers, whose answers' words are sent as they are written; Host header checked against
+the worker registry), and
+the A2A JSON-RPC endpoint at `/` with the agent card at `/.well-known/agent-card.json`. There is
+no sign-in of its own: a worker is reachable only from the local network (the same rule as
+`app/mcp`).
 """
 
 from collections.abc import AsyncIterator
@@ -17,12 +19,13 @@ from fastapi import FastAPI
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
-from agents.workers.directory import DESCRIPTIONS, allowed_hosts
+from agents.workers.directory import DESCRIPTIONS, RETRIEVAL, SYNTHESIZER, allowed_hosts
 from agents.workers.runtime import BoundSkill
 from agents.workers.transport.server.a2a_skills import SkillExecutor, agent_card
 from agents.workers.transport.server.mcp_tools import register_tool
 from agents.workers.transport.server.middleware import TraceMiddleware
 from app.config.settings import Settings
+from app.observability import tracing
 
 
 def build_worker_app(worker: str, skills: list[BoundSkill], settings: Settings) -> FastAPI:
@@ -32,7 +35,8 @@ def build_worker_app(worker: str, skills: list[BoundSkill], settings: Settings) 
     )
     mcp = FastMCP(
         f"querymesh-{worker}", instructions=DESCRIPTIONS[worker], stateless_http=True,
-        json_response=True, streamable_http_path="/", transport_security=security,
+        json_response=worker not in (RETRIEVAL, SYNTHESIZER), streamable_http_path="/",
+        transport_security=security,
     )
     for bound in skills:
         register_tool(mcp, bound)
@@ -47,7 +51,9 @@ def build_worker_app(worker: str, skills: list[BoundSkill], settings: Settings) 
         agent_executor=SkillExecutor(skills), task_store=InMemoryTaskStore()
     )
     card = agent_card(worker, skills, settings)
-    app = A2AFastAPIApplication(agent_card=card, http_handler=handler).build(lifespan=lifespan)
+    app = A2AFastAPIApplication(agent_card=card, http_handler=handler).build(
+        lifespan=lifespan, telemetry=tracing.FASTAPI_TELEMETRY_OFF
+    )
     app.mount("/mcp", mcp.streamable_http_app())
 
     @app.get("/health")

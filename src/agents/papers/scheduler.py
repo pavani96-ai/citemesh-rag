@@ -13,9 +13,8 @@ the queue.
 import asyncio
 from datetime import UTC, datetime, timedelta
 
-from celery import Celery
+from celery import Celery, signals
 from celery.schedules import crontab
-from celery.signals import setup_logging
 
 from agents.exceptions import ArxivError
 from agents.interfaces.ingest_cli import run
@@ -24,8 +23,8 @@ from agents.papers.pending import ingest_pending
 from agents.papers.schemas import IngestOutcome
 from agents.supervisor.checkpoints import purge_checkpoints
 from app.config.settings import Settings, get_settings
-from app.observability import get_logger
-from app.observability.tracing import configure_tracing
+from app.observability import get_logger, tracing
+from app.observability.metrics import install_usage_logging, setup_metrics
 
 logger = get_logger(__name__)
 
@@ -67,10 +66,34 @@ def create_scheduler(settings: Settings) -> Celery:
 scheduler = create_scheduler(get_settings())
 
 
-@setup_logging.connect
+@signals.setup_logging.connect
 def use_json_logging(**_kwargs: object) -> None:
     """Keep Celery's own log setup off (logging is already JSON) and start tracing."""
-    configure_tracing("agents-scheduler")
+    tracing.configure_tracing("agents-scheduler")
+
+
+@signals.worker_process_init.connect
+def start_child_telemetry(**_kwargs: object) -> None:
+    """Start metrics, usage logging, and Langfuse in the pool child that runs the tasks.
+
+    The child does not share the parent's memory, and Langfuse's export thread does not survive
+    the fork.
+    """
+    setup_metrics("agents-scheduler")
+    install_usage_logging()
+    tracing.configure_langfuse(get_settings())
+
+
+@signals.task_postrun.connect
+def send_task_trace(**_kwargs: object) -> None:
+    """Send the finished task's trace now."""
+    tracing.flush_langfuse()
+
+
+@signals.worker_process_shutdown.connect
+def stop_child_tracing(**_kwargs: object) -> None:
+    """Send traces still queued when the pool child exits."""
+    tracing.shutdown_langfuse()
 
 
 def fetch_category(category: str, settings: Settings) -> dict[str, int]:

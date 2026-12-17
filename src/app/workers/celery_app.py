@@ -14,17 +14,27 @@ logger = get_logger(__name__)
 
 
 def create_celery() -> Celery:
-    """Build the Celery app using Redis as broker and result backend."""
+    """Build the Celery app using Redis as the broker.
+
+    No result backend: nothing reads task results, and with one a send made while Redis was
+    down blocked the API for 19 seconds.
+    """
     settings = get_settings()
-    app = Celery(
-        "rag", broker=settings.redis_url, backend=settings.redis_url, include=["app.workers.tasks"],
-    )
+    app = Celery("rag", broker=settings.redis_url, include=["app.workers.tasks"])
     app.conf.worker_hijack_root_logger = False
-    app.conf.task_track_started = True
-    # Daily at 03:00 UTC (the worker runs with --beat): delete collections past the retention.
+    app.conf.task_ignore_result = True
+    app.conf.broker_transport_options = {
+        "socket_connect_timeout": settings.queue_connect_timeout_s,
+        "socket_timeout": settings.queue_socket_timeout_s,
+    }
+    # The worker runs with --beat: delete collections past the retention daily at 03:00 UTC, and
+    # send the jobs that never reached the queue.
     app.conf.beat_schedule = {
         "expire-collections": {
             "task": "ingestion.expire_collections", "schedule": crontab(hour=3, minute=0),
+        },
+        "publish-outbox": {
+            "task": "ingestion.publish_outbox", "schedule": settings.outbox_resend_interval_s,
         },
     }
     return app

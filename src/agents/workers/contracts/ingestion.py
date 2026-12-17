@@ -1,4 +1,4 @@
-"""Ingestion skill: queue papers for background ingestion."""
+"""Ingestion skills: queue one paper, say where it stands, and reconcile the registry."""
 
 from typing import Literal
 from uuid import UUID
@@ -9,26 +9,6 @@ from agents.llm.prompts import ARXIV_REF_PATTERN
 from agents.papers.arxiv.models import ArxivPaper
 from agents.papers.schemas import PaperRecord
 from agents.workers.contracts.base import Report, SkillSpec, Task
-
-
-class QueueTask(Task):
-    """Queue papers for background ingestion, within the daily cap."""
-
-    collection_id: UUID
-    papers: list[ArxivPaper]
-
-
-class QueueReport(Report):
-    """The papers that were newly queued."""
-
-    queued: list[ArxivPaper] = []
-
-
-QUEUE_PAPERS = SkillSpec(
-    "ingestion", "queue_papers",
-    "Queue arXiv papers for background ingestion, within the daily cap.",
-    QueueTask, QueueReport,
-)
 
 
 class IngestPaperTask(Task):

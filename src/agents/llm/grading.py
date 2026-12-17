@@ -1,15 +1,23 @@
-"""The grader and the query rewriter: small-model calls that decide what the loop does next."""
+"""The grader, rewriter, and classifier: the calls that decide what the loop does next."""
 
+import time
 from dataclasses import dataclass
+from typing import cast
+
+from typesafe_sdk import Choice
 
 from agents.exceptions import ModelOutputError
-from agents.llm import prompts
+from agents.llm import prompts, schemas
 from agents.llm.client import AgentLlm
-from agents.llm.schemas import ArxivQuery, GradeResult, QueryRewrite, RouteChoice
+from agents.llm.schemas import ArxivQuery, GradeResult, QueryRewrite
 from agents.retrieval.models import Passage
 from agents.supervisor.state import Route
+from app.config import typesafe
+from app.config.gemini import ModelNotConfiguredError
 from app.config.settings import Settings
 from app.observability.logs import get_logger
+from app.observability.metrics import record_call
+from app.observability.tracing import generation
 
 logger = get_logger(__name__)
 
@@ -42,14 +50,30 @@ def numbered_passages(passages: list[Passage], max_chars: int) -> str:
     return "\n\n".join(blocks)
 
 
+def share_places(passages: list[Passage], limit: int) -> list[Passage]:
+    """Keep `limit` passages, the papers taking turns for the places, in the order given.
+
+    Taking the first `limit` let one paper fill every place: a comparison of Self-RAG with CRAG
+    lost every passage that explains CRAG, because Self-RAG's ranked first (2026-12-12).
+    """
+    taken: dict[object, int] = {}
+    turns: list[tuple[int, int]] = []
+    for index, passage in enumerate(passages):
+        turn = taken.get(passage.document_id, 0)
+        taken[passage.document_id] = turn + 1
+        turns.append((turn, index))
+    chosen = sorted(index for _, index in sorted(turns)[:limit])
+    return [passages[index] for index in chosen]
+
+
 async def grade_passages(
     llm: AgentLlm, question: str, passages: list[Passage], settings: Settings
 ) -> Grading:
-    """Ask the small model which passages help and whether they are enough.
+    """Ask the grading model which passages help and whether they are enough.
 
     With no passages there is nothing to grade and no model call. A verdict for a number that
     was not shown is ignored, and a passage with no verdict is not kept. At most
-    AGENT_MAX_KEPT_PASSAGES are kept, in the order they were given (best first).
+    AGENT_MAX_KEPT_PASSAGES are kept, the papers taking turns, in the order they were given.
     """
     if not passages:
         return Grading([], False, "", 0.0)
@@ -60,7 +84,7 @@ async def grade_passages(
     reply = await llm.reply(prompt, GradeResult, GRADE_STAGE)
     kept = _kept_numbers(reply.value, len(passages))
     marked = [p for n, p in enumerate(passages, start=1) if n in kept]
-    relevant = marked[: settings.agent_max_kept_passages]
+    relevant = share_places(marked, settings.agent_max_kept_passages)
     logger.info(
         "passages_graded", found=len(passages), marked_relevant=len(marked), kept=len(relevant),
     )
@@ -112,10 +136,35 @@ async def write_arxiv_query(
     return keywords, reply.cost_usd
 
 
-async def classify_question(
-    llm: AgentLlm, question: str
-) -> tuple[Route, float]:
-    """Ask the small model what kind of question this is: lookup, summary, multihop, research."""
-    prompt = prompts.CLASSIFY_PROMPT.format(data_note=prompts.DATA_NOTE, question=question)
-    reply = await llm.reply(prompt, RouteChoice, CLASSIFY_STAGE)
-    return reply.value.route, reply.cost_usd
+async def classify_question(question: str, settings: Settings) -> tuple[Route, float]:
+    """Ask the TypeSafe decision model which path a question takes; return it and the cost.
+
+    An off_topic choice below ROUTER_OFF_TOPIC_MIN_CONFIDENCE is searched ("research") instead
+    of refused, as in the RAG's router.
+    """
+    model = settings.typesafe_router_model
+    route_choice = Choice(
+        instructions=prompts.CLASSIFY_INSTRUCTIONS, criteria=dict(prompts.CLASSIFY_CRITERIA)
+    )
+    async with typesafe.open_decision_client(settings) as client:
+        if client is None:
+            raise ModelNotConfiguredError("TYPESAFE_API_KEY is not set.")
+        with generation(CLASSIFY_STAGE, model, question) as call:
+            started = time.perf_counter()
+            response = await client.system_one(
+                state=question, questions={"route": route_choice}, model=model,
+                response_model=schemas.ClassifyAnswers,
+            )
+            usage = response.usage
+            cost = record_call(
+                CLASSIFY_STAGE, response.model or model, usage.input_tokens, usage.output_tokens,
+                (time.perf_counter() - started) * 1000,
+            )
+            route = response.route.choice
+            call.finish({"route": route}, usage.input_tokens, usage.output_tokens)
+    if route not in prompts.CLASSIFY_CRITERIA:
+        raise ModelOutputError(CLASSIFY_STAGE)
+    doubtful = response.route.confidence < settings.router_off_topic_min_confidence
+    if route == "off_topic" and doubtful:
+        return "research", cost
+    return cast(Route, route), cost

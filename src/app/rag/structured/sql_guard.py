@@ -40,6 +40,15 @@ ALLOWED_FUNCTIONS = frozenset(
         "VARIANCE_POP",
     }
 )
+# Types a value may be cast to. regrole, regclass, oid, name, and the like are left out: a cast
+# to them prints role and table names from the system catalog.
+ALLOWED_TYPES = frozenset(
+    {
+        "ARRAY", "BIGINT", "BOOLEAN", "CHAR", "DATE", "DECIMAL", "DOUBLE", "FLOAT", "INT",
+        "INTERVAL", "MONEY", "SMALLINT", "TEXT", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "TIMETZ",
+        "VARCHAR",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -59,6 +68,7 @@ def guard(text: str, tables: Mapping[str, str], params: Mapping[str, object]) ->
     statement = _one_statement(text)
     _check_shape(statement)
     _check_functions(statement)
+    _check_types(statement)
     _check_tables(statement, tables)
     used = _check_params(statement, params)
     rewritten = statement.transform(lambda node: _stored_table(node, tables))
@@ -88,7 +98,7 @@ def _check_shape(statement: exp.Expression) -> None:
 
 
 def _check_tables(statement: exp.Expression, tables: Mapping[str, str]) -> None:
-    """Allow only the listed table names and the query's own CTE names, unqualified."""
+    """Allow only the listed table names and the WITH names visible there, unqualified."""
     ctes = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
     clashes = sorted(ctes & set(tables))
     if clashes:
@@ -97,9 +107,51 @@ def _check_tables(statement: exp.Expression, tables: Mapping[str, str]) -> None:
         name = table.name.lower()
         if table.db or table.catalog:
             raise UnsafeQueryError(f"Use the table names listed, without a schema: {table.sql()}.")
-        if name not in tables and name not in ctes:
+        if name not in tables and _folded(table.this) not in _visible_ctes(table):
             listed = ", ".join(sorted(tables))
             raise UnsafeQueryError(f"Unknown table {table.name}. Use only: {listed}.")
+
+
+def _visible_ctes(table: exp.Table) -> set[str]:
+    """Return the WITH names PostgreSQL would read at this table's place in the query.
+
+    A name from anywhere else in the query does not count: PostgreSQL would read the real table
+    or system view of that name instead.
+    """
+    names: set[str] = set()
+    node: exp.Expression = table
+    while node.parent is not None:
+        parent = node.parent
+        for cte in _ctes_seen_from(node, parent):
+            names.add(_folded(cte.args["alias"].this))
+        node = parent
+    return names
+
+
+def _ctes_seen_from(node: exp.Expression, parent: exp.Expression) -> list[exp.Expression]:
+    """Return the parent's WITH queries that node can read: from inside a WITH query only the
+    ones before it (and itself when recursive), from the rest of the statement all of them."""
+    if isinstance(parent, exp.With):
+        place = next(i for i, cte in enumerate(parent.expressions) if cte is node)
+        return parent.expressions[: place + 1 if parent.args.get("recursive") else place]
+    clause = parent.args.get("with_") or parent.args.get("with")
+    if clause is None or clause is node:
+        return []
+    return clause.expressions
+
+
+def _folded(name: exp.Expression) -> str:
+    """Return the name as PostgreSQL reads it: lowercased unless quoted."""
+    return name.name if name.args.get("quoted") else name.name.lower()
+
+
+def _check_types(statement: exp.Expression) -> None:
+    """Allow casts to value types only."""
+    for node in statement.walk():
+        if isinstance(node, exp.ObjectIdentifier):
+            raise UnsafeQueryError(f"The type {node.sql(dialect=DIALECT)} is not allowed.")
+        if isinstance(node, exp.DataType) and node.this.name not in ALLOWED_TYPES:
+            raise UnsafeQueryError(f"The type {node.sql(dialect=DIALECT)} is not allowed.")
 
 
 def _check_functions(statement: exp.Expression) -> None:

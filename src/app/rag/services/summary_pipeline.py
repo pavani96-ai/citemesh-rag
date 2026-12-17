@@ -29,6 +29,7 @@ from app.observability.logs import get_logger
 from app.observability.metrics import llm_stage, record_summary_cache
 from app.observability.tracing import timed_stage
 from app.rag.prompts import prompts
+from app.rag.providers import prompt_cache
 from app.rag.providers.llm import ajson_chat, build_llm
 from app.rag.routing.classifier import document_for
 from app.rag.storage.chunk_store import get_async_chunk_store
@@ -47,10 +48,13 @@ logger = get_logger(__name__)
 # grouped a quarterly form under "annual forms", hence the main-figures and labels rules.
 # tree_summarize fills {context_str} with document text, or with earlier partial answers when the
 # document needed several prompts; {query_str} is the wrapped question.
+CONTEXT_INTRO = (
+    "\n\nThe context is the document's text in order, or answers that each cover one "
+    "part of it, in order.\n\nContext:\n"
+)
+QUESTION_TAIL = "\n\nQuestion: {query_str}\n\nAnswer:"
 SUMMARY_TEMPLATE = PromptTemplate(
-    prompts.SUMMARY_INSTRUCTIONS
-    + "\n\nThe context is the document's text in order, or answers that each cover one "
-    "part of it, in order.\n\nContext:\n{context_str}\n\nQuestion: {query_str}\n\nAnswer:"
+    prompts.SUMMARY_INSTRUCTIONS + CONTEXT_INTRO + "{context_str}" + QUESTION_TAIL
 )
 
 
@@ -69,11 +73,20 @@ def summary_engine(llm: LLM, texts: list[str], streaming: bool) -> BaseQueryEngi
     )
 
 
-async def answer_summary(settings: Settings, question: str, texts: list[str]) -> str:
-    """Answer a summary question over all of the document's chunk texts."""
-    engine = summary_engine(summary_llm(settings), texts, streaming=False)
-    with timed_stage("summary_answer"), llm_stage("summary"):
-        return str(await engine.aquery(user_question(question)))
+async def answer_summary(
+    settings: Settings, question: str, texts: list[str], reuse: bool = True
+) -> str:
+    """Answer a summary question over all of the document's chunk texts.
+
+    reuse=False skips Gemini's prompt cache (a summary that is stored is asked for once).
+    """
+    with timed_stage("summary_answer"):
+        cached = await _from_prompt_cache(settings, question, texts) if reuse else None
+        if cached is not None:
+            return "".join([delta async for delta in cached])
+        engine = summary_engine(summary_llm(settings), texts, streaming=False)
+        with llm_stage("summary"):
+            return str(await engine.aquery(user_question(question)))
 
 
 async def stream_summary(
@@ -86,10 +99,21 @@ async def stream_summary(
     generator resumed across yields can run in another context, where resetting the context
     variable raises ValueError.
     """
+    if (cached := await _from_prompt_cache(settings, question, texts)) is not None:
+        return cached
     engine = summary_engine(summary_llm(settings), texts, streaming=True)
     with llm_stage("summary"):
         response = await engine.aquery(user_question(question))
     return _stream_text(response)
+
+
+async def _from_prompt_cache(
+    settings: Settings, question: str, texts: list[str]
+) -> AsyncIterator[str] | None:
+    """Answer over the document stored in Gemini's prompt cache; None when not cached."""
+    prefix = prompts.SUMMARY_INSTRUCTIONS + CONTEXT_INTRO + "\n\n".join(texts)
+    asked = QUESTION_TAIL.format(query_str=user_question(question))
+    return await prompt_cache.cached_stream(settings, summary_model(settings), prefix, asked)
 
 
 async def _stream_text(response: object) -> AsyncIterator[str]:
@@ -219,7 +243,7 @@ async def _summary_text(
         return await answer_summary(settings, question, texts)
     return await generic_summary(
         db, document_id, texts, summary_model(settings),
-        lambda generic: answer_summary(settings, generic, texts),
+        lambda generic: answer_summary(settings, generic, texts, reuse=False),
     )
 
 
@@ -262,7 +286,7 @@ async def _summary_deltas(
     if focus == "generic":
         text = await generic_summary(
             db, document.document_id, texts, summary_model(settings),
-            lambda generic: answer_summary(settings, generic, texts),
+            lambda generic: answer_summary(settings, generic, texts, reuse=False),
         )
         return text_stream(heading, text)
     return _framed(heading, await stream_summary(settings, question, texts), "")

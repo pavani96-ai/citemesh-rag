@@ -13,7 +13,7 @@ from async_fakes import aresult, collect
 from fastapi import HTTPException
 from route_patches import patch_routes
 
-from app.api import answer_pipeline, auth, question_router, routes
+from app.api import answer_cache, answer_pipeline, auth, question_router, routes
 from app.rag.prompts import prompts
 from app.schema import models
 from app.utils.chat_stream import ChatStatus, text_stream
@@ -176,6 +176,7 @@ def _patch_chat_stream(monkeypatch, rewritten: str = "How many?") -> SimpleNames
     monkeypatch.setattr(answer_pipeline, "open_chat_turn", aresult(lambda *args: turn))
     monkeypatch.setattr(question_router, "collection_catalog", aresult(lambda *args: ""))
     monkeypatch.setattr(routes, "rewrite_question", aresult(lambda *args: rewritten))
+    monkeypatch.setattr(answer_cache, "cache_key", aresult(lambda *args: None))
     return turn
 
 

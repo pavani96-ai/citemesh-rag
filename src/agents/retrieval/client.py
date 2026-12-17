@@ -8,6 +8,7 @@ Logs carry the operation, status, and timings only: never questions, passages, o
 
 import asyncio
 import functools
+import json
 import time
 from typing import Any
 from uuid import UUID
@@ -22,6 +23,8 @@ from agents.retrieval import models
 from agents.retrieval.auth import TokenProvider
 from app.observability.logs import get_logger
 from app.observability.metrics import record_agent_http
+from app.observability.tracing import sign_trace_headers
+from app.utils.answer_stream import DeltaSink, delta_sink
 
 # httpx multipart files: (form field, (filename, bytes, content type)).
 UploadFiles = list[tuple[str, tuple[str, bytes, str]]]
@@ -38,6 +41,8 @@ UPLOADS = TypeAdapter(list[models.UploadResult])
 INGESTED = TypeAdapter(list[models.IngestOut])
 INGEST_ONE = TypeAdapter(models.IngestOut)
 JOB = TypeAdapter(models.JobOut)
+SAVED_TURN = TypeAdapter(models.ResearchTurnOut)
+CONVERSATION = TypeAdapter(models.ConversationDetail)
 
 
 class RagClient:
@@ -45,13 +50,14 @@ class RagClient:
 
     def __init__(
         self, http: httpx.AsyncClient, retry: RetryPolicy, tokens: TokenProvider,
-        sleep: Sleep = asyncio.sleep,
+        sleep: Sleep = asyncio.sleep, trace_key: str = "",
     ) -> None:
         """Keep the transport pieces; the factory builds them, tests pass fakes."""
         self._http = http
         self._retry = retry
         self._tokens = tokens
         self._sleep = sleep
+        self._trace_key = trace_key
 
     async def me(self, request_id: str) -> UUID:
         """Return the caller's user ID; the RAG verifies the token to answer (401 if invalid)."""
@@ -78,11 +84,54 @@ class RagClient:
         return _validate(PASSAGES, data, "search")
 
     async def ask(self, collection_id: UUID, question: str, request_id: str) -> models.Answer:
-        """Return the RAG's routed, cited answer. A timeout is not retried: the RAG may answer."""
+        """Return the RAG's routed, cited answer. A timeout is not retried: the RAG may answer.
+
+        When someone wants the words (`streaming_to`), they are passed on as the RAG writes them.
+        """
         body = models.AskRequest(query=question).model_dump()
         path = f"/collections/{collection_id}/ask"
+        if sink := delta_sink():
+            return await self._ask_streamed(f"{path}/stream", body, request_id, sink)
         data = await self._call("ask", "POST", path, request_id, idempotent=False, json=body)
         return _validate(ANSWER, data, "ask")
+
+    async def _ask_streamed(
+        self, path: str, body: dict[str, Any], request_id: str, sink: DeltaSink
+    ) -> models.Answer:
+        """Ask over the event stream, forwarding the words; return the final answer."""
+        started = time.perf_counter()
+        with tracer.start_as_current_span("rag.ask") as span:
+            span.set_attribute("rag.operation", "ask")
+            span.set_attribute("rag.request_id", request_id)
+            send = functools.partial(self._send_streamed, path, request_id, body)
+            try:
+                response = await send_with_retries(
+                    send, self._retry, self._sleep, idempotent=False, service="rag",
+                    operation="ask",
+                )
+                if response.is_error:
+                    detail = f"RAG ask failed: {_error_detail(response)}"
+                    raise RagError(detail, response.status_code)
+                data = await _read_events(response, sink)
+            except httpx.TransportError as error:
+                raise RagError(_transport_message("ask", error)) from error
+        duration_ms = round((time.perf_counter() - started) * 1000, 1)
+        record_agent_http("rag", "ask", response.status_code, duration_ms)
+        logger.info(
+            "rag_call", operation="ask", status=response.status_code, duration_ms=duration_ms
+        )
+        return _validate(ANSWER, data, "ask")
+
+    async def _send_streamed(
+        self, path: str, request_id: str, body: dict[str, Any]
+    ) -> httpx.Response:
+        """Send the request and return the response with its events still unread."""
+        headers = await self._headers(request_id)
+        request = self._http.build_request("POST", path, json=body, headers=headers)
+        response = await self._http.send(request, stream=True)
+        if response.is_error:
+            await response.aread()  # the body holds the RAG's message
+        return response
 
     async def list_documents(
         self, collection_id: UUID, request_id: str
@@ -134,6 +183,29 @@ class RagClient:
         path = f"/collections/{collection_id}/documents/{document_id}/reingest"
         data = await self._call("reingest", "POST", path, request_id, idempotent=False)
         return _validate(INGEST_ONE, data, "reingest")
+
+    async def save_research_turn(
+        self, collection_id: UUID, conversation_id: UUID, turn: models.ResearchTurnIn,
+        request_id: str,
+    ) -> str:
+        """Save one finished turn and return the conversation's title.
+
+        Retried on timeout: the RAG saves a turn ID once.
+        """
+        path = f"/collections/{collection_id}/conversations/{conversation_id}/research-turns"
+        body = turn.model_dump(mode="json")
+        data = await self._call(
+            "save_turn", "POST", path, request_id, idempotent=True, json=body
+        )
+        return _validate(SAVED_TURN, data, "save_turn").title
+
+    async def conversation(
+        self, collection_id: UUID, conversation_id: UUID, request_id: str
+    ) -> models.ConversationDetail:
+        """Return the caller's saved conversation (404 when it is not theirs or unknown)."""
+        path = f"/collections/{collection_id}/conversations/{conversation_id}"
+        data = await self._call("conversation", "GET", path, request_id, idempotent=True)
+        return _validate(CONVERSATION, data, "conversation")
 
     async def aclose(self) -> None:
         """Close the HTTP connection pool."""
@@ -194,9 +266,10 @@ class RagClient:
         return await self._http.request(method, path, json=json, files=files, headers=headers)
 
     async def _headers(self, request_id: str) -> dict[str, str]:
-        """Return X-Request-ID, traceparent, and, in cloud mode, the bearer token."""
+        """Return X-Request-ID, the signed traceparent, and, in cloud mode, the bearer token."""
         headers = {"X-Request-ID": request_id}
         propagate.inject(headers)
+        sign_trace_headers(headers, self._trace_key)
         token = await self._tokens.token()
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -251,3 +324,25 @@ def _transport_message(operation: str, error: httpx.TransportError) -> str:
     if isinstance(error, httpx.TimeoutException):
         return f"RAG {operation} timed out"
     return f"RAG {operation} unreachable ({type(error).__name__})"
+
+
+async def _read_events(response: httpx.Response, sink: DeltaSink) -> object:
+    """Forward each `delta` to the sink; return `done`'s data, or raise what `error` says."""
+    event = ""
+    try:
+        async for line in response.aiter_lines():
+            if line.startswith("event: "):
+                event = line.removeprefix("event: ")
+                continue
+            if not line.startswith("data: "):
+                continue
+            data = json.loads(line.removeprefix("data: "))
+            if event == "delta":
+                await sink(data.get("text"))
+            elif event == "done":
+                return data
+            elif event == "error":
+                raise RagError(f"RAG ask failed: {data.get('detail')}", data.get("status"))
+    finally:
+        await response.aclose()
+    raise RagError("RAG ask failed: the answer stream ended early.")

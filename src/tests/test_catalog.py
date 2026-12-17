@@ -65,3 +65,9 @@ async def test_the_answer_instruction_ends_with_the_collection_files(
     assert with_files.endswith("Files in this collection: d0.pdf, d1.pdf.")
     empty = await hybrid_pipeline.answer_instruction(Mock(), uuid4(), settings, "BASE", {})
     assert empty == "BASE"
+
+
+def test_the_format_rule_allows_a_table_for_comparing_numbers() -> None:
+    """The web page draws tables, so the RAG's answers may use one (owner, 2026-12-12)."""
+    assert "use a Markdown table" in prompts.FORMAT_RULE
+    assert "Use no tables" not in prompts.FORMAT_RULE

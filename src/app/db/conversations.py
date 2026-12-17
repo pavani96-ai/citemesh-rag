@@ -1,4 +1,4 @@
-"""PostgreSQL access for chat conversations, messages, and the original-file lookup.
+"""PostgreSQL access for chat and research conversations, messages, and the original-file lookup.
 
 All queries are parameterized. Each function takes a Db and does not commit except where it
 opens its own transaction.
@@ -12,13 +12,68 @@ from app.db.database import AsyncDb
 
 
 async def conversation_title(
-    db: AsyncDb, conversation_id: UUID, collection_id: UUID, user_id: UUID
+    db: AsyncDb, conversation_id: UUID, collection_id: UUID, user_id: UUID,
+    kind: str | None = None,
 ) -> str | None:
-    """Return the title when the conversation belongs to this user and collection, else None."""
+    """Return the title when the conversation belongs to this user and collection, else None.
+
+    A kind ("chat" or "research") also requires that the conversation is of that kind.
+    """
     return await db.query_value(
-        "SELECT title FROM conversations WHERE id = %s AND collection_id = %s AND user_id = %s",
-        (conversation_id, collection_id, user_id),
+        "SELECT title FROM conversations WHERE id = %s AND collection_id = %s AND user_id = %s"
+        " AND kind = COALESCE(%s, kind)",
+        (conversation_id, collection_id, user_id, kind),
     )
+
+
+async def set_title(db: AsyncDb, conversation_id: UUID, title: str) -> None:
+    """Replace the conversation's title."""
+    await db.execute(
+        "UPDATE conversations SET title = %s WHERE id = %s", (title, conversation_id)
+    )
+
+
+async def create_research_conversation(
+    db: AsyncDb, *, conversation_id: UUID, workspace_id: str, collection_id: UUID, user_id: UUID,
+    title: str,
+) -> None:
+    """Insert a research conversation; an ID that already exists is left as it is."""
+    await db.execute(
+        """
+        INSERT INTO conversations (id, workspace_id, collection_id, user_id, title, kind)
+        VALUES (%s, %s, %s, %s, %s, 'research')
+        ON CONFLICT (id) DO NOTHING
+        """,
+        (conversation_id, workspace_id, collection_id, user_id, title),
+    )
+
+
+async def save_research_turn(
+    db: AsyncDb, *, conversation_id: UUID, turn_id: UUID, question: str, answer: str,
+    record: dict,
+) -> bool:
+    """Store a research turn as the next two messages; False when this turn is already saved.
+
+    turn_id is the answer's message ID.
+    """
+    async with db.transaction():
+        if await db.query_value("SELECT 1 FROM messages WHERE id = %s", (turn_id,)):
+            return False
+        last_seq = await _last_sequence(db, conversation_id)
+        await _insert_user_message(db, conversation_id, last_seq + 1, question)
+        await db.execute(
+            """
+            INSERT INTO messages (id, conversation_id, seq, role, content, research)
+            VALUES (%s, %s, %s, 'assistant', %s, %s)
+            """,
+            (turn_id, conversation_id, last_seq + 2, answer, Jsonb(record)),
+        )
+    return True
+
+
+async def message_count(db: AsyncDb, conversation_id: UUID) -> int:
+    """Return the conversation's highest message sequence number."""
+    return await _last_sequence(db, conversation_id)
 
 
 async def collection_prompt_settings(db: AsyncDb, collection_id: UUID) -> dict:
@@ -98,16 +153,18 @@ async def _insert_assistant_message(
     return str(message_id)
 
 
-async def list_conversations(db: AsyncDb, collection_id: UUID, user_id: UUID) -> list[dict]:
-    """Return the user's conversations in this collection that have at least one message."""
+async def list_conversations(
+    db: AsyncDb, collection_id: UUID, user_id: UUID, kind: str = "chat"
+) -> list[dict]:
+    """Return the user's conversations of one kind in this collection that have messages."""
     return await db.query(
         """
         SELECT c.id, c.title, c.created_at FROM conversations c
-        WHERE c.collection_id = %s AND c.user_id = %s
+        WHERE c.collection_id = %s AND c.user_id = %s AND c.kind = %s
           AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id)
         ORDER BY c.created_at DESC
         """,
-        (collection_id, user_id),
+        (collection_id, user_id, kind),
     )
 
 
@@ -129,7 +186,7 @@ async def conversation_messages(db: AsyncDb, conversation_id: UUID) -> list[dict
     """Return every message in the conversation, in order."""
     return await db.query(
         """
-        SELECT id, role, content, citations, created_at FROM messages
+        SELECT id, role, content, citations, research, created_at FROM messages
         WHERE conversation_id = %s ORDER BY seq
         """,
         (conversation_id,),

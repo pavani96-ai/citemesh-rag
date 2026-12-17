@@ -92,6 +92,15 @@ def test_unchanged_document_is_not_rebuilt(monkeypatch: pytest.MonkeyPatch) -> N
     assert build.build_document_graph(store, settings, "d", "c") == "unchanged"  # type: ignore[arg-type]
 
 
+def test_a_build_does_not_reload_the_graph_schema() -> None:
+    """PropertyGraphIndex asks for a schema refresh after inserting; it must run no query."""
+    from app.rag.storage.graph_store import GraphStore
+
+    store = object.__new__(GraphStore)  # no server: any query would fail on the missing driver
+    store.structured_schema = {}
+    assert store.get_schema(refresh=True) == {}
+
+
 def test_rebuilding_a_graph_keeps_the_chunk_nodes() -> None:
     """Deleting a document's graph removes links and orphan entities, never its chunks."""
     from app.rag.storage.graph_store import delete_document_graph

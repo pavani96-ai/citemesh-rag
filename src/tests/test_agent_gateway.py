@@ -6,14 +6,23 @@ from typing import Any
 import httpx
 import pytest
 from agent_fixtures import COLLECTION_ID
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from test_agent_discovery import SearchArxiv, open_in
+from test_agent_ingestion import FakeRegistry, paper
 from test_agent_research import ScriptedLlm, grade, models, rag_with
 
+from agents.exceptions import ArxivError, WorkerError
 from agents.interfaces.gateway import create_app
-from agents.llm.prompts import ACCESS_DENIED, SIGN_IN_REJECTED, SIGN_IN_REQUIRED
+from agents.llm.prompts import ACCESS_DENIED, ADD_FAILED, SIGN_IN_REJECTED, SIGN_IN_REQUIRED
 from agents.llm.schemas import DraftAnswer, QueryRewrite
+from agents.papers.arxiv.models import ArxivPaper
+from agents.papers.discovery import Discovery
 from agents.retrieval.auth import UserTokenFirst, user_token_scope
 from agents.retrieval.factory import build_rag_client
 from agents.supervisor.research import build_research_graph
+from agents.workers.runtime import LocalMesh
+from agents.workers.services.ingestion import IngestionWorker
+from agents.workers.services.retrieval import RetrievalWorker
 from app.config.settings import Settings
 
 pytestmark = pytest.mark.anyio
@@ -47,7 +56,9 @@ async def ask(
     return response, parse_events(response.text) if response.status_code == 200 else []
 
 
-async def test_a_run_streams_each_step_then_the_cited_answer(agent_settings: Settings) -> None:
+async def test_a_run_streams_each_step_then_the_cited_answer(
+    agent_settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
     """A "not enough" grade shows a second search; `done` carries each cited passage's text."""
     grader = ScriptedLlm(
         grade(1, total=2, sufficient=False, missing="the dataset"),
@@ -56,10 +67,12 @@ async def test_a_run_streams_each_step_then_the_cited_answer(agent_settings: Set
     )
     writer = ScriptedLlm(DraftAnswer(answerable=True, text="Found [1][2]."))
     seen: list[httpx.Request] = []
+    caplog.set_level("INFO")
     response, events = await ask(
         agent_settings, rag_with([[1, 2], [2, 3]], seen), grader, writer
     )
 
+    assert "question_finished" in caplog.text and "answered" in caplog.text
     assert response.headers["content-type"].startswith("text/event-stream")
     steps = [(d["step"], d["next"]) for name, d in events if name == "status"]
     assert steps == [
@@ -212,3 +225,139 @@ async def test_a_collection_that_is_not_research_is_refused_before_anything_runs
     events = parse_events(response.text)
     assert [name for name, _ in events] == ["error"] and "Research collection" in response.text
     assert seen == [] and [str(item) for item in checked] == [COLLECTION_ID]
+
+
+class FlakyArxiv(SearchArxiv):
+    """An arXiv client whose lookup of one ID fails."""
+
+    async def get_paper(self, arxiv_id: str, version: int | None = None) -> ArxivPaper | None:
+        """Raise for the broken ID, else look the paper up."""
+        if arxiv_id == "2411.00001":
+            raise ArxivError("arXiv answered 503")
+        return await super().get_paper(arxiv_id, version)
+
+
+def collection_rag(research: bool, can_edit: bool) -> httpx.MockTransport:
+    """A RAG with one collection of these rights and no documents."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """Answer the collection read or the document list."""
+        if request.url.path.endswith("/documents"):
+            return httpx.Response(200, json=[])
+        collection = {
+            "id": COLLECTION_ID, "workspace_id": COLLECTION_ID, "title": "T",
+            "research": research, "can_edit": can_edit,
+        }
+        return httpx.Response(200, json=collection)
+
+    return httpx.MockTransport(handle)
+
+
+async def add(
+    settings: Settings, arxiv: SearchArxiv, registry: FakeRegistry, *arxiv_ids: str,
+    research: bool = True, can_edit: bool = True,
+) -> httpx.Response:
+    """Post the picked IDs to a gateway over in-process retrieval and ingestion workers."""
+    rag = build_rag_client(settings, transport=collection_rag(research, can_edit))
+    mesh = LocalMesh()
+    mesh.register(RetrievalWorker(rag).skills())
+    mesh.register(IngestionWorker(Discovery(arxiv, open_in(registry)), settings, mesh).skills())
+    graph = build_research_graph(rag, settings, models(ScriptedLlm(), ScriptedLlm()))
+    app = create_app(settings, graph, mesh=mesh)
+    body = {"collection_id": COLLECTION_ID, "arxiv_ids": list(arxiv_ids)}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://gateway.test"
+    ) as client:
+        return await client.post("/papers/add", json=body)
+
+
+def outcomes(response: httpx.Response) -> list[str]:
+    """Return each picked paper's outcome, in order."""
+    return [result["outcome"] for result in response.json()["results"]]
+
+
+async def test_adding_picked_papers_queues_only_those_and_only_once(
+    agent_settings: Settings,
+) -> None:
+    """The picked paper is queued; picking it again says it is already held."""
+    arxiv = SearchArxiv([paper("2411.00002"), paper("2411.00003")])
+    registry = FakeRegistry(set())
+    first = await add(agent_settings, arxiv, registry, "2411.00002v1")
+    again = await add(agent_settings, arxiv, registry, "2411.00002v1")
+    assert first.json() == {"results": [{"arxiv_id": "2411.00002v1", "outcome": "queued"}]}
+    assert outcomes(again) == ["already_held"]
+    assert [p.arxiv_id for p in registry.queued] == ["2411.00002"]
+
+
+async def test_adding_is_refused_without_the_right_to_change_the_collection(
+    agent_settings: Settings,
+) -> None:
+    """A reader, a non-research collection, and discovery turned off queue and look up nothing."""
+    off = agent_settings.model_copy(update={"agent_max_discoveries": 0})
+    cases = [
+        (agent_settings, {"can_edit": False}), (agent_settings, {"research": False}), (off, {}),
+    ]
+    for settings, rights in cases:
+        arxiv, registry = SearchArxiv([paper("2411.00002")]), FakeRegistry(set())
+        response = await add(settings, arxiv, registry, "2411.00002v1", **rights)
+        assert response.status_code == 403, rights
+        assert registry.queued == [] and arxiv.lookups == [], rights
+
+
+async def test_one_failed_lookup_does_not_stop_the_rest_and_the_daily_cap_does(
+    agent_settings: Settings,
+) -> None:
+    """A lookup arXiv fails is reported for that paper only; past the daily cap none is queued."""
+    settings = agent_settings.model_copy(update={"agent_max_queued_per_day": 1})
+    arxiv = FlakyArxiv([paper("2411.00002"), paper("2411.00003")])
+    registry = FakeRegistry(set())
+    response = await add(settings, arxiv, registry, "2411.00001v1", "2411.00002v1", "2411.00003v1")
+    assert outcomes(response) == ["lookup_failed", "queued", "cap_reached"]
+
+
+async def test_adding_needs_a_token_and_a_valid_list(agent_settings: Settings) -> None:
+    """With sign-in required a request without a token is 401; no IDs or a bad one is 422."""
+    signed = agent_settings.model_copy(update={"gateway_require_sign_in": True})
+    arxiv, registry = SearchArxiv([]), FakeRegistry(set())
+    assert (await add(signed, arxiv, registry, "2411.00002v1")).status_code == 401
+    assert (await add(agent_settings, arxiv, registry)).status_code == 422
+    assert (await add(agent_settings, arxiv, registry, "all:x OR y")).status_code == 422
+    assert registry.queued == []
+
+
+class DownMesh:
+    """A mesh whose workers cannot be reached."""
+
+    async def call(self, *args: object) -> None:
+        """Fail like a worker that is down."""
+        raise WorkerError("retrieval is unreachable")
+
+
+async def test_adding_with_a_worker_down_says_the_papers_were_not_added(
+    agent_settings: Settings,
+) -> None:
+    """A retrieval worker that is down is a clear 502, not an unhandled error."""
+    rag = build_rag_client(agent_settings, transport=collection_rag(True, True))
+    graph = build_research_graph(rag, agent_settings, models(ScriptedLlm(), ScriptedLlm()))
+    app = create_app(agent_settings, graph, mesh=DownMesh())
+    body = {"collection_id": COLLECTION_ID, "arxiv_ids": ["2411.00002v1"]}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://gateway.test"
+    ) as client:
+        response = await client.post("/papers/add", json=body)
+    assert response.status_code == 502
+    assert response.json() == {"detail": ADD_FAILED}
+
+
+
+async def test_the_framework_adds_no_trace_of_its_own(
+    agent_settings: Settings, spans: InMemorySpanExporter
+) -> None:
+    """FastAPI's own tracing is off: it would join any caller's trace and record request input."""
+    app = create_app(agent_settings, None)
+    headers = {"traceparent": f"00-{'a' * 32}-{'b' * 16}-01"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://gateway"
+    ) as client:
+        response = await client.get("/health", headers=headers)
+    assert response.status_code == 200 and spans.get_finished_spans() == ()

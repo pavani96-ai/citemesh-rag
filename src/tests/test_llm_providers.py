@@ -53,6 +53,8 @@ def test_gemini_calls_carry_the_sdk_retry_rule(monkeypatch: pytest.MonkeyPatch) 
     options = seen["http_options"].retry_options
     assert (options.attempts, options.initial_delay, options.max_delay) == (4, 2.0, 16.0)
     assert options.http_status_codes == [429, 500, 502, 503, 504]
+    # One layer only: LlamaIndex's own retries would multiply the SDK's.
+    assert seen["max_retries"] == 0
 
 
 def test_gemini_builder_is_shared_and_reports_a_missing_model(

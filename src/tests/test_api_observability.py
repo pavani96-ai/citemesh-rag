@@ -1,16 +1,20 @@
 """Tests for the health endpoint, request IDs, and JSON log lines. No real services are called."""
 
 import json
+import logging
 from types import SimpleNamespace
 
 from fastapi import Depends
 from fastapi.testclient import TestClient
+from opentelemetry import context as otel_context
+from opentelemetry import trace
+from pydantic import SecretStr
 
-from app.api import auth
+from app.api import auth, main
 from app.api.main import app
 from app.config.settings import get_settings
 from app.db.connection import get_db
-from app.observability import configure_logging, get_logger, logs
+from app.observability import configure_logging, get_logger, logs, tracing
 
 client = TestClient(app)
 
@@ -93,3 +97,32 @@ def test_request_log_line_carries_the_user_id_not_the_email(capsys) -> None:  # 
     record = find_json_log(capsys.readouterr().out, "request_completed")
     assert record["user_id"] == str(get_settings().dev_user_id)
     assert "@" not in json.dumps(record)
+
+
+def test_only_a_signed_traceparent_continues_the_callers_trace(capsys, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Our services sign `traceparent`; an unsigned or wrongly signed one starts a new trace."""
+    monkeypatch.setattr(main.settings, "langfuse_secret_key", SecretStr("sk-test"))
+    caller = trace.SpanContext(int("a" * 32, 16), int("b" * 16, 16), True, trace.TraceFlags(1))
+    token = otel_context.attach(trace.set_span_in_context(trace.NonRecordingSpan(caller)))
+    try:
+        signed = {"traceparent": f"00-{'a' * 32}-{'b' * 16}-01"}
+        tracing.sign_trace_headers(signed, "sk-test")
+    finally:
+        otel_context.detach(token)
+    forged = {**signed, tracing.TRACE_SIGNATURE_HEADER: "0" * 64}
+    configure_logging("INFO")
+    for headers, joins in ((signed, True), (forged, False)):
+        client.get("/health", headers=headers)
+        record = find_json_log(capsys.readouterr().out, "request_completed")
+        assert (record.get("trace_id") == "a" * 32) is joins
+
+
+def test_libraries_that_print_user_text_log_warnings_only() -> None:
+    """NeMo events and httpx URLs stay out of the logs even at DEBUG."""
+    configure_logging("DEBUG")
+    try:
+        for name in ("nemoguardrails.actions", "httpx"):
+            assert not logging.getLogger(name).isEnabledFor(logging.INFO)
+            assert logging.getLogger(name).isEnabledFor(logging.WARNING)
+    finally:
+        configure_logging("INFO")

@@ -46,6 +46,10 @@ def make_gcp_fields(project: str) -> Processor:
     return add_gcp_fields
 
 
+# Third-party loggers that print prompts, passages, and search URLs at INFO: warnings only.
+TEXT_LOGGERS = ("nemoguardrails", "httpx")
+
+
 def configure_logging(level: str, gcp_project: str = "", stream: TextIO | None = None) -> None:
     """Send every log line to stream (stdout unless a CLI keeps stdout for its output) as JSON.
 
@@ -57,6 +61,8 @@ def configure_logging(level: str, gcp_project: str = "", stream: TextIO | None =
     logging.basicConfig(
         format="%(message)s", stream=stream or sys.stdout, level=level.upper(), force=True
     )
+    for name in TEXT_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars, structlog.stdlib.add_log_level,

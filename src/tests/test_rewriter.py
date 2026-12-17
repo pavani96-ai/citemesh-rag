@@ -70,3 +70,16 @@ async def test_a_failed_rewrite_keeps_the_question(monkeypatch) -> None:
 
     monkeypatch.setattr(rewriter, "_ask_model", broken)
     assert await rewriter.rewrite_question(Settings(), "And tents?", HISTORY) == "And tents?"
+
+
+async def test_a_follow_up_that_stands_alone_is_kept(monkeypatch) -> None:
+    """The decision model says it needs no earlier message: the rewrite is not used."""
+    _fake_model(monkeypatch, "a changed question")
+
+    async def alone(*_args: object) -> tuple[bool, float]:
+        """Say the question stands alone."""
+        return True, 0.0
+
+    monkeypatch.setattr(rewriter, "stands_alone", alone)
+    question = "What kinds of documents are in this collection?"
+    assert await rewriter.rewrite_question(Settings(), question, HISTORY) == question

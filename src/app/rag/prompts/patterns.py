@@ -23,10 +23,23 @@ LINK_CONTENT_TYPES: dict[str, str] = {
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
 }
 
+# A file picked in Google Drive: the shape of its ID, the prefix of Google's own types, and what
+# each of those is exported to (MIME type, suffix).
+DRIVE_FILE_ID_PATTERN = r"^[A-Za-z0-9_-]{10,128}$"
+DRIVE_GOOGLE_PREFIX = "application/vnd.google-apps."
+_OFFICE = "application/vnd.openxmlformats-officedocument."
+DRIVE_EXPORTS: dict[str, tuple[str, str]] = {
+    f"{DRIVE_GOOGLE_PREFIX}document": (f"{_OFFICE}wordprocessingml.document", ".docx"),
+    f"{DRIVE_GOOGLE_PREFIX}spreadsheet": (f"{_OFFICE}spreadsheetml.sheet", ".xlsx"),
+    f"{DRIVE_GOOGLE_PREFIX}presentation": (f"{_OFFICE}presentationml.presentation", ".pptx"),
+}
+
 # Collection roles that may change documents and settings.
 WRITE_ROLES = frozenset({"owner", "editor"})
 # The Authorization header scheme for Google ID tokens.
 BEARER_PREFIX = "Bearer "
+# The multipart upload route, whose body is measured while it arrives.
+UPLOAD_PATH = re.compile(r"/collections/[^/]+/uploads")
 
 # A whole message that is only small talk, after trimming and lowercasing: a greeting, thanks,
 # or goodbye, with optional "there"/"everyone" and trailing punctuation. A message with anything
@@ -40,7 +53,10 @@ SMALL_TALK_PATTERNS: dict[str, re.Pattern[str]] = {
     ),
     "thanks": re.compile(
         r"^(?:ok(?:ay)?[\s,]+)?(?:thanks|thank you|thx|ty|cheers|much appreciated)"
-        r"(?: so much| a lot| very much)?" + _TAIL + r"$"
+        r"(?: so much| a lot| very much)?"
+        r"(?:[\s,.!]+that(?: really)? (?:helped|helps)(?: a lot)?"
+        r"|[\s,.!]+that(?:'s| is| was)(?: very| really| so)? (?:helpful|useful|great|clear))?"
+        + _TAIL + r"$"
     ),
     "goodbye": re.compile(r"^(?:bye|goodbye|bye bye|see you|see ya|good night)" + _TAIL + r"$"),
 }

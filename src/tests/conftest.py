@@ -11,6 +11,9 @@ os.environ.setdefault("GUARDRAILS_ENABLED", "false")
 # Request limits count in Redis; no test uses it unless it turns the limit on itself.
 os.environ.setdefault("RATE_LIMIT_QUESTIONS_PER_MINUTE", "0")
 os.environ.setdefault("RATE_LIMIT_UPLOADS_PER_MINUTE", "0")
+# The answer cache lives in Redis; a test that uses it turns it on with a fake.
+os.environ.setdefault("ANSWER_CACHE_TTL_SECONDS", "0")
+os.environ.setdefault("PROMPT_CACHE_TTL_SECONDS", "0")
 
 # Fixtures for the agent tests (src/agents): settings, a span collector, RAG payloads.
 pytest_plugins = ["agent_fixtures"]

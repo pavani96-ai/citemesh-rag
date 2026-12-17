@@ -109,14 +109,18 @@ async def test_get_paper_passes_the_version_and_reports_an_unknown_paper(
 async def test_ingest_paper_queues_once_and_says_why_it_did_not(
     agent_settings: Settings,
 ) -> None:
-    """Each outcome: queued, already held, unknown, outside the categories, or over the cap."""
-    settings = agent_settings.model_copy(update={"agent_max_queued_per_day": 2})
+    """Each outcome: queued, already held, unknown, outside the categories, or over a cap."""
+    settings = agent_settings.model_copy(
+        update={"agent_max_queued_per_day": 2, "agent_max_papers_per_collection": 3}
+    )
+    full = {("2411.00002", 1), ("2411.00003", 1), ("2411.00004", 1)}
     cases = [
         ("2411.00001", [paper("2411.00001")], FakeRegistry(set()), "queued"),
         ("2411.00001", [paper("2411.00001")], FakeRegistry({("2411.00001", 1)}), "already_held"),
         ("2499.99999", [], FakeRegistry(set()), "not_found"),
         ("2411.00009", [other_paper("cs.CR")], FakeRegistry(set()), "out_of_scope"),
         ("2411.00001", [paper("2411.00001")], FakeRegistry(set(), queued_today=2), "cap_reached"),
+        ("2411.00001", [paper("2411.00001")], FakeRegistry(full), "cap_reached"),
     ]
     for arxiv_id, hits, registry, outcome in cases:
         mesh = mesh_over(settings, SearchArxiv(hits), registry)

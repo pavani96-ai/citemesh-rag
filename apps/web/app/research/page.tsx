@@ -2,38 +2,48 @@
 
 /**
  * Research mode for one collection (QueryMesh). Sends a question to the gateway, shows each
- * step of the run as it finishes, then the cited answer. Nothing is saved on the server: the
- * finished runs and the conversation ID are kept in this tab's sessionStorage, so a reload shows
- * the earlier answers and a follow-up is answered with them in mind. Sign-out or "New question"
- * clears them. Design: docs/design-research-ui.md.
+ * step of the run as it finishes, then the cited answer. Finished turns are saved on the server
+ * and listed in the sidebar; this tab remembers only which conversation is open, so a reload
+ * shows it again. Design: docs/design-research-ui.md.
  */
 
 import { type FormEvent, type KeyboardEvent, useEffect, useState } from "react";
 
 import {
   apiBase,
+  ApiError,
   type CitedPassage,
+  type ConversationSummary,
   collectionInfo,
+  deleteConversation,
+  getConversation,
+  listConversations,
   resolveWorkspaceId,
   setCollectionResearch,
+  TITLE_REFRESH_MS,
 } from "../../lib/api";
 import {
   type ResearchRun,
+  answerText,
   EXAMPLE_QUESTIONS,
   citedPassages,
   clearConversation,
   gatewayBase,
   limitNote,
   loadConversation,
-  loadRuns,
+  runsFromMessages,
   saveConversation,
-  saveRuns,
   streamResearch,
+  suggestions,
+  draftText,
+  nextDraft,
 } from "../../lib/research-stream";
 import { AnswerText, SourcePanel } from "../components/answer";
 import { DocumentsPanel } from "../components/documents-panel";
+import { DeleteIcon } from "../components/icons";
 import { RunView } from "../components/run-trail";
 import { StudioShell } from "../components/studio-shell";
+import { SuggestedPapers } from "../components/suggested-papers";
 
 /** Read the collection ID from the page URL, or an empty string when it is missing. */
 function collectionFromUrl(): string {
@@ -57,6 +67,10 @@ export default function ResearchPage() {
   const [selected, setSelected] = useState<CitedPassage | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  // The conversation waiting for a "yes" before it is deleted. The question is part of the page
+  // because a browser can block its own popups, and a blocked one answers "no" silently.
+  const [deleting, setDeleting] = useState<ConversationSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   // QueryMesh keeps this conversation's earlier turns behind this ID.
   const [conversationId, setConversationId] = useState<string | undefined>(undefined);
@@ -67,26 +81,21 @@ export default function ResearchPage() {
     setCollectionId(collectionFromUrl());
   }, []);
 
-  // The collection whose kept runs are on screen; nothing is saved before they are restored
-  // (state, not a ref, so the first save runs on the render that holds the restored runs).
-  const [restoredFor, setRestoredFor] = useState("");
-
-  // A reload, or the sign-in screen that an expired token brings up, carries on the same
-  // conversation: its ID and its finished runs come back from this tab's sessionStorage.
+  // A reload, or the sign-in screen that an expired token brings up, opens the same conversation.
   useEffect(() => {
-    if (collectionId) {
-      setConversationId(loadConversation(collectionId));
-      setRuns(loadRuns(collectionId));
-      setRestoredFor(collectionId);
+    if (!collectionId) {
+      return;
     }
+    refreshList().catch((caught: unknown) =>
+      setError(caught instanceof Error ? caught.message : "Could not load conversations."),
+    );
+    const open = loadConversation(collectionId);
+    if (open) {
+      void openConversation(open);
+    }
+    // Only the collection decides when to load; the helpers read the current state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collectionId]);
-
-  // Keep the finished runs (the ones still working are skipped) for the next reload.
-  useEffect(() => {
-    if (collectionId && restoredFor === collectionId) {
-      saveRuns(collectionId, runs);
-    }
-  }, [collectionId, restoredFor, runs]);
 
   useEffect(() => {
     if (!collectionId) {
@@ -119,13 +128,54 @@ export default function ResearchPage() {
     }
   }
 
-  /** Start an empty session list and a new conversation; earlier answers leave the screen. */
-  function startNewQuestion(): void {
+  /** Reload the list of saved research conversations. */
+  async function refreshList(): Promise<void> {
+    setConversations(await listConversations(base, collectionId, "research"));
+  }
+
+  /** Show a saved conversation; one that is gone leaves an empty page. */
+  async function openConversation(id: string): Promise<void> {
+    setError(null);
+    setSelected(null);
+    try {
+      const detail = await getConversation(base, collectionId, id);
+      setRuns(runsFromMessages(detail.messages));
+      setConversationId(detail.id);
+      saveConversation(collectionId, detail.id);
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 404) {
+        startNew();
+      } else {
+        // It is still there: keep its ID, so the next question continues it.
+        setConversationId(id);
+        setRuns([]);
+        saveConversation(collectionId, id);
+      }
+      setError(caught instanceof Error ? caught.message : "Could not open the conversation.");
+    }
+  }
+
+  /** Start an empty conversation; the next question creates it on the server. */
+  function startNew(): void {
     clearConversation(collectionId);
     setConversationId(undefined);
     setRuns([]);
     setSelected(null);
     setError(null);
+  }
+
+  /** Delete a confirmed conversation; an open one clears to an empty page. */
+  async function removeConversation(id: string): Promise<void> {
+    setDeleting(null);
+    try {
+      await deleteConversation(base, collectionId, id);
+      if (id === conversationId) {
+        startNew();
+      }
+      await refreshList();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "It could not be deleted.");
+    }
   }
 
   /** Send the draft question and show each step of its run as the gateway reports it. */
@@ -157,12 +207,24 @@ export default function ResearchPage() {
               setConversationId(done.conversation_id);
               saveConversation(collectionId, done.conversation_id);
             }
-            updateRun(id, (run) => ({ ...run, done, elapsedMs: Date.now() - startedAt }));
+            const elapsed = Date.now() - startedAt; // the first time: when the answer showed
+            updateRun(id, (run) => ({ ...run, done, elapsedMs: run.elapsedMs ?? elapsed }));
+            if (done.saved === false) {
+              setError("This answer could not be saved to your conversation history.");
+            }
           },
+          onDelta: (text) =>
+            updateRun(id, (run) => ({ ...run, draft: nextDraft(run.draft ?? "", text) })),
         },
       );
+      // The answer stays on screen even when the list cannot be reloaded.
+      await refreshList().catch(() => undefined);
+      if (conversationId === undefined) {
+        // A new conversation is named just after its answer: read the list once more.
+        window.setTimeout(() => void refreshList().catch(() => undefined), TITLE_REFRESH_MS);
+      }
     } catch (caught) {
-      setRuns((previous) => previous.filter((run) => run.id !== id));
+      setRuns((previous) => previous.filter((run) => run.id !== id || run.done !== null));
       setDraft(query);
       setError(caught instanceof Error ? caught.message : "The research run could not be completed.");
     } finally {
@@ -186,18 +248,13 @@ export default function ResearchPage() {
   return (
     <StudioShell collectionId={collectionId} current="research">
       <div className={selected ? "chat-shell with-source" : "chat-shell"}>
-        <nav className="chat-sidebar" aria-label="Research session">
+        <nav className="chat-sidebar" aria-label="Research conversations">
           {collectionTitle ? (
             <p className="collection-name" title={collectionTitle}>
               {collectionTitle}
             </p>
           ) : null}
-          <button
-            type="button"
-            className="button-primary new-chat"
-            onClick={startNewQuestion}
-            disabled={busy}
-          >
+          <button type="button" className="button-primary new-chat" onClick={startNew} disabled={busy}>
             New question
           </button>
           <label className="check-row">
@@ -209,23 +266,61 @@ export default function ResearchPage() {
             />
             Research collection
           </label>
-          <h2 className="sidebar-heading">This session</h2>
+          <h2 className="sidebar-heading">Conversations</h2>
+          {deleting ? (
+            <div className="clear-confirm" role="alert">
+              <p>Delete "{deleting.title}"? Your documents stay. This cannot be undone.</p>
+              <button
+                type="button"
+                className="button-danger"
+                onClick={() => void removeConversation(deleting.id)}
+                disabled={busy}
+              >
+                Yes, delete
+              </button>
+              <button type="button" className="button-secondary" onClick={() => setDeleting(null)}>
+                Keep
+              </button>
+            </div>
+          ) : null}
           <ul className="conversation-list">
-            {runs.length === 0 ? <li className="empty">No questions yet.</li> : null}
-            {runs.map((run) => (
-              <li key={run.id} className="conversation-row">
-                <a className="conversation-open" href={`#run-${run.id}`} title={run.question}>
-                  {run.question}
-                </a>
+            {conversations.length === 0 ? <li className="empty">No conversations yet.</li> : null}
+            {conversations.map((conversation) => (
+              <li
+                key={conversation.id}
+                className="conversation-row"
+                aria-current={conversation.id === conversationId ? "true" : undefined}
+              >
+                <button
+                  type="button"
+                  className="conversation-open"
+                  title={conversation.title}
+                  aria-current={conversation.id === conversationId ? "true" : undefined}
+                  onClick={() => void openConversation(conversation.id)}
+                  disabled={busy}
+                >
+                  {conversation.title}
+                </button>
+                <span className="conversation-actions">
+                  <button
+                    type="button"
+                    className="icon-button danger"
+                    aria-label={`Delete conversation: ${conversation.title}`}
+                    title="Delete"
+                    onClick={() => setDeleting(conversation)}
+                    disabled={busy}
+                  >
+                    <DeleteIcon />
+                  </button>
+                </span>
               </li>
             ))}
           </ul>
-          <p className="session-note">Answers stay in this browser tab until you sign out.</p>
           <DocumentsPanel
             base={base}
             collectionId={collectionId}
             canAdd={false}
-            note="Query Mesh adds arXiv papers to this collection, which Custom RAG shares. Deleting a paper removes it from both."
+            note="Query Mesh suggests arXiv papers; only the ones you pick are added to this collection, which Custom RAG shares. Deleting a paper removes it from both."
           />
         </nav>
 
@@ -258,10 +353,16 @@ export default function ResearchPage() {
                 <div className="message assistant">
                   <h2 className="visually-hidden">Answer</h2>
                   <RunView run={run} running={run.done === null} />
+                  {!run.done && draftText(run.draft ?? "") ? (
+                    <AnswerText
+                      message={{ content: draftText(run.draft ?? ""), citations: [] }}
+                      onSelect={setSelected}
+                    />
+                  ) : null}
                   {run.done ? (
                     <>
                       <AnswerText
-                        message={{ content: run.done.answer, citations: citedPassages(run.done) }}
+                        message={{ content: answerText(run.done), citations: citedPassages(run.done) }}
                         onSelect={setSelected}
                       />
                       {limitNote(run.done.limited_by) ? (
@@ -269,6 +370,10 @@ export default function ResearchPage() {
                           {limitNote(run.done.limited_by)}
                         </p>
                       ) : null}
+                      <SuggestedPapers
+                        collectionId={collectionId}
+                        papers={suggestions(run.done)}
+                      />
                     </>
                   ) : null}
                 </div>

@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from uuid import UUID
 
 from fastapi import HTTPException
-from llama_index.core.base.llms.types import ChatResponse
+from llama_index.core.base.llms.types import ChatMessage, ChatResponse, MessageRole
 from llama_index.core.llms import LLM
 from neo4j.exceptions import DriverError, Neo4jError
 from pydantic import ValidationError
@@ -33,10 +33,12 @@ from app.rag.providers.reranker import VERTEX_RANK_PROVIDER
 from app.rag.retrieval import retrieval
 from app.rag.routing.catalog import files_line, no_evidence_text
 from app.rag.services import sufficiency
-from app.rag.storage.chunk_store import get_async_chunk_store
+from app.rag.storage.chunk_store import get_async_chunk_store, node_from_map
 from app.schema import models
+from app.utils.answer_stream import delta_sink, read_streamed
 from app.utils.chat_stream import stream_answer, strip_citation_markers
 from app.utils.concurrency import gather_all
+from app.utils.retry import retryable
 
 logger = get_logger(__name__)
 
@@ -212,12 +214,9 @@ async def _call_structured_llm(
     """Send the question and passages to Gemini with a JSON response schema."""
     try:
         with llm_stage("answer"):
-            response = await _answer_llm(settings).achat(
+            response = await _answer_reply(
+                _answer_llm(settings),
                 make_messages(instruction, _question_payload(question, sources)),
-                generation_config={
-                    "response_mime_type": "application/json",
-                    "response_schema": models.GeneratedAnswer,
-                },
             )
     except GENERATION_ERRORS as exc:
         cause = exc.__cause__ or exc
@@ -228,6 +227,26 @@ async def _call_structured_llm(
         record_provider_error("gemini", cause)
         raise HTTPException(status_code=503, detail=prompts.GENERATION_UNAVAILABLE) from exc
     return response
+
+
+async def _answer_reply(llm: LLM, messages: list) -> ChatResponse:
+    """Call the answer model, sending the words to whoever is listening (/ask/stream).
+
+    A stream that fails for a passing reason is discarded and the answer asked for once more.
+    """
+    config = {
+        "response_mime_type": "application/json", "response_schema": models.GeneratedAnswer
+    }
+    if sink := delta_sink():
+        try:
+            text, _ = await read_streamed(llm, messages, config, "answer", sink)
+            return ChatResponse(message=ChatMessage(role=MessageRole.ASSISTANT, content=text))
+        except Exception as exc:
+            if not retryable(exc):
+                raise
+            logger.warning("model_stream_failed", stage="answer", error=type(exc).__name__)
+            await sink(None)
+    return await llm.achat(messages, generation_config=config)
 
 
 def _question_payload(question: str, sources: list[models.CitedPassage]) -> str:
@@ -290,6 +309,8 @@ async def retrieve_sources(
     that for a multihop question; a plan step passes False, since the planner already wrote it
     as one narrow sub-question.
     """
+    if body.overview:
+        return await overview_sources(db, collection_id, settings)
     candidates = body.model_copy(update={"top_k": settings.rerank_candidates})
     passages = await search_passages(db, collection_id, candidates, embedder, settings)
     sources = await rerank_sources(
@@ -306,6 +327,52 @@ async def retrieve_sources(
     ))
     searches = [(body.query, passages), *zip(missing, found, strict=True)]
     return await rerank_part_sources(searches, settings, body.multihop)
+
+
+async def overview_sources(
+    db: AsyncDb, collection_id: UUID, settings: Settings
+) -> list[models.CitedPassage]:
+    """Return the opening passages of every ready document, for a question about all files.
+
+    Each document gets an equal share of ANSWER_CONTEXT_MAX_CHARS and at least its first
+    passage, so no file is left out; at most OVERVIEW_MAX_DOCUMENTS files are read.
+    """
+    documents = await ready_documents(db, collection_id)
+    documents = documents[: settings.overview_max_documents]
+    if not documents:
+        return []
+    share = settings.answer_context_max_chars // len(documents)
+    store = get_async_chunk_store(settings)
+    positions = list(range(settings.overview_chunks))
+    try:
+        openings = await gather_all(*(
+            store.neighbors(document.document_id, positions) for document in documents
+        ))
+    except (Neo4jError, DriverError) as exc:
+        logger.error("provider_failed", stage="overview_neo4j", error=type(exc).__name__)
+        raise HTTPException(status_code=503, detail=prompts.SEARCH_UNAVAILABLE) from exc
+    try:
+        passages = [p for chunks in openings for p in _within_share(chunks, share)]
+    except StaleIndexError as exc:
+        logger.warning("stale_index", collection_id=str(collection_id))
+        raise HTTPException(status_code=409, detail=prompts.STALE_INDEX) from exc
+    return [
+        models.CitedPassage(source_id=number, passage=passage, rerank_score=0.0)
+        for number, passage in enumerate(drop_excluded(passages, settings), start=1)
+    ]
+
+
+def _within_share(chunks: list[dict], share: int) -> list[models.Passage]:
+    """Return one document's first passages that fit its share, always at least the first."""
+    kept: list[models.Passage] = []
+    used = 0
+    for chunk in sorted(chunks, key=lambda item: item.get("chunk_index") or 0):
+        passage = retrieval.to_passage(node_from_map(chunk))
+        used += len(passage.text)
+        if kept and used > share:
+            break
+        kept.append(passage)
+    return kept
 
 
 async def _part_passages(

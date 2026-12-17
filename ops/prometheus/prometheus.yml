@@ -26,3 +26,7 @@ scrape_configs:
           - worker-synthesizer:9464
           - worker-discovery:9464
           - worker-ingestion:9464
+
+  - job_name: agents-scheduler
+    static_configs:
+      - targets: ["arxiv-daily:9464"]

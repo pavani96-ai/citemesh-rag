@@ -20,6 +20,7 @@ import {
 import {
   type ResearchDone,
   type ResearchStatus,
+  answerText,
   citedPassages,
   gatewayBase,
   lastGrade,
@@ -28,6 +29,7 @@ import {
   loadConversation,
   saveConversation,
   streamResearch,
+  suggestions,
 } from "../../lib/research-stream";
 import {
   type AskRun,
@@ -44,6 +46,7 @@ import {
 import { AnswerText, SourcePanel } from "../components/answer";
 import { RunView, seconds } from "../components/run-trail";
 import { StudioShell } from "../components/studio-shell";
+import { SuggestedPapers } from "../components/suggested-papers";
 
 const EXAMPLES = [
   "What do the papers in this collection have in common?",
@@ -141,7 +144,11 @@ function MeshCard({ run }: { run: AskRun }) {
 }
 
 /** The two answers of one run, each with its own citation buttons, and the sources tally. */
-function Answers({ run, onSelect }: { run: AskRun; onSelect: (c: CitedPassage) => void }) {
+function Answers({ run, collectionId, onSelect }: {
+  run: AskRun;
+  collectionId: string;
+  onSelect: (c: CitedPassage) => void;
+}) {
   const { rag, mesh } = run;
   const ragSources = rag.state === "done" ? rag.value.sources : [];
   const meshSources = mesh.state === "done" ? citedPassages(mesh.value) : [];
@@ -166,7 +173,7 @@ function Answers({ run, onSelect }: { run: AskRun; onSelect: (c: CitedPassage) =
             <span className="ask-tag mesh">MESH</span> Query Mesh
           </p>
           <AnswerText
-            message={{ content: mesh.value.answer, citations: meshSources }}
+            message={{ content: answerText(mesh.value), citations: meshSources }}
             onSelect={onSelect}
           />
           {limitNote(mesh.value.limited_by) ? (
@@ -174,6 +181,7 @@ function Answers({ run, onSelect }: { run: AskRun; onSelect: (c: CitedPassage) =
               {limitNote(mesh.value.limited_by)}
             </p>
           ) : null}
+          <SuggestedPapers collectionId={collectionId} papers={suggestions(mesh.value)} />
         </div>
       ) : null}
       {!finished ? <p className="ask-note">
@@ -369,10 +377,11 @@ export default function AskPage() {
 
           {runs.length > 1 ? (
             <ul className="ask-chips" aria-label="Earlier questions">
-              {runs.map((run) => (
+              {[...runs].reverse().map((run) => (
                 <li key={run.id}>
                   <button
                     type="button"
+                    title={run.question}
                     aria-pressed={run.id === activeId}
                     onClick={() => { setActiveId(run.id); setSelected(null); }}
                   >
@@ -392,7 +401,7 @@ export default function AskPage() {
                 <RagCard side={active.rag} />
                 <MeshCard run={active} />
               </div>
-              <Answers run={active} onSelect={setSelected} />
+              <Answers key={active.id} run={active} collectionId={collectionId} onSelect={setSelected} />
             </>
           ) : null}
         </main>

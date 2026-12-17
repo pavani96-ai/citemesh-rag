@@ -13,6 +13,7 @@ import psycopg
 from fastapi import HTTPException
 from llama_index.core.llms import LLM
 
+from app.config.gemini import unusable_reply
 from app.config.settings import Settings
 from app.db import conversations
 from app.db.database import AsyncDb, connect_async_db
@@ -65,7 +66,7 @@ async def resolve_conversation(
     if body.conversation_id is None:
         return await _create_conversation(db, body, collection_id, workspace_id, user_id)
     if await conversations.conversation_title(
-        db, body.conversation_id, collection_id, user_id
+        db, body.conversation_id, collection_id, user_id, "chat"
     ) is None:
         raise HTTPException(status_code=404, detail="Unknown conversation.")
     return body.conversation_id
@@ -128,6 +129,9 @@ async def turn_events(
     except GENERATION_ERRORS as caught:
         metrics.record_provider_error("gemini", caught)
         yield chat_stream.sse_frame("error", {"detail": prompts.GENERATION_UNAVAILABLE})
+        return
+    except (RuntimeError, ValueError) as caught:
+        yield _cut_off_frame(caught)
         return
     first_token_ms = clock.elapsed_ms("first_token")
     logger.info(
@@ -209,6 +213,25 @@ async def _finish_turn(
     )
 
 
+async def cached_turn_events(
+    settings: Settings, conversation_id: UUID, question: str, hit: models.CachedAnswer
+) -> AsyncIterator[str]:
+    """Send a stored answer as one chat turn and save it (it was checked before storing)."""
+    yield chat_stream.sse_frame("conversation", {"conversation_id": str(conversation_id)})
+    yield chat_stream.sse_frame("delta", {"text": hit.answer})
+    citations = [passage.model_dump(mode="json") for passage in hit.sources]
+    try:
+        message_id = await persist_turn(
+            settings, conversation_id, question, hit.answer, citations
+        )
+    except psycopg.Error:
+        yield chat_stream.sse_frame("error", {"detail": prompts.SAVE_FAILED})
+        return
+    yield chat_stream.sse_frame(
+        "done", {"message_id": message_id, "answer": hit.answer, "citations": citations}
+    )
+
+
 async def _open_turn(
     db: AsyncDb, body: models.ChatIn, collection_id: UUID, workspace_id: str,
     settings: Settings, user_id: UUID,
@@ -265,7 +288,7 @@ async def ask_history(
     if body.conversation_id is None:
         return [], ""
     if await conversations.conversation_title(
-        db, body.conversation_id, collection_id, user_id
+        db, body.conversation_id, collection_id, user_id, "chat"
     ) is None:
         raise HTTPException(status_code=404, detail="Unknown conversation.")
     store = memory.PostgresChatStore(database_url=settings.database_url)
@@ -315,6 +338,14 @@ async def chat_events(
     )
 
 
+def _cut_off_frame(error: Exception) -> str:
+    """Return the error event for a reply Gemini did not finish; raise any other error."""
+    if unusable_reply(error) is None:
+        raise error
+    logger.warning("model_reply_unusable", stage="chat_answer", reason=unusable_reply(error))
+    return chat_stream.sse_frame("error", {"detail": prompts.ANSWER_CUT_OFF})
+
+
 def _with_standalone(question: str, standalone: str) -> str:
     """Return the question, followed by its rewritten form when the rewrite changed it."""
     if standalone == question:
@@ -357,6 +388,9 @@ async def _routed_turn_events(
         return
     except HTTPException as caught:  # a failed table query, plan, or summary: no fallback
         yield chat_stream.sse_frame("error", {"detail": caught.detail})
+        return
+    except (RuntimeError, ValueError) as caught:
+        yield _cut_off_frame(caught)
         return
     first_token_ms = clock.elapsed_ms("first_token")
     logger.info(

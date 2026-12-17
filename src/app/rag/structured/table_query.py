@@ -345,14 +345,30 @@ def _decimal_text(value: Decimal) -> str:
 
 
 def format_result(result: QueryResult) -> str:
-    """Write the result as text: a value, one value per line, or `column: value` lines."""
+    """Write the result as text: a value, one value per line, one row as `column: value`
+    pairs, or several rows of several columns as a Markdown table."""
     if len(result.columns) == 1:
         lines = [format_value(row[0]) for row in result.rows]
+    elif len(result.rows) > 1:
+        lines = _markdown_table(result.columns, result.rows)
     else:
         lines = [_result_row_text(result.columns, row) for row in result.rows]
     if result.truncated:
-        lines.append(f"(showing the first {len(result.rows)} rows)")
+        # The blank line keeps the note out of the table above it.
+        lines += ["", f"(showing the first {len(result.rows)} rows)"]
     return "\n".join(lines)
+
+
+def _markdown_table(columns: list[str], rows: list[tuple[Any, ...]]) -> list[str]:
+    """Write a header row, the divider line, and one line per result row."""
+    body = [_table_line([format_value(cell) for cell in row]) for row in rows]
+    return [_table_line(columns), "|---" * len(columns) + "|", *body]
+
+
+def _table_line(cells: list[str]) -> str:
+    """Write one table line, keeping a pipe or a line break inside its own cell."""
+    safe = (" ".join(cell.splitlines()).replace("|", "\\|") for cell in cells)
+    return f"| {' | '.join(safe)} |"
 
 
 def _result_row_text(columns: list[str], row: tuple[Any, ...]) -> str:
@@ -391,7 +407,7 @@ async def ask_dataset_sql(
                 llm, schema, question, params, note, tables.row_count, attempt
             )
             if code.startswith(prompts.NOT_FOUND_MARKER):
-                logger.info("structured_query_not_found", question=question, rows=tables.row_count)
+                logger.info("structured_query_not_found", rows=tables.row_count)
                 record_table_query_failure("not_found")
                 return None
             try:
@@ -400,15 +416,14 @@ async def ask_dataset_sql(
                 )
             except (psycopg.Error, UnsafeQueryError) as error:
                 logger.warning(
-                    "structured_query_failed", question=question, code=code, error=str(error),
-                    error_type=type(error).__name__, attempt=attempt, params=sorted(params),
-                    rows=tables.row_count,
+                    "structured_query_failed", error_type=type(error).__name__, attempt=attempt,
+                    params=sorted(params), rows=tables.row_count,
                 )
                 record_table_query_failure(failure_reason(error))
                 note = prompts.RETRY_NOTE.format(code=code, error=_error_text(error))
                 continue
             record_query(code, result.columns, result.rows)
-            answer = _finished(result, code, question, tables.row_count)
+            answer = _finished(result, code, tables.row_count)
             if answer is not None:
                 return answer
             note = prompts.NO_ROWS_NOTE.format(code=code)
@@ -461,7 +476,7 @@ async def _write_sql(
         response = await llm.acomplete(prompt)
     code = sql_from_reply(str(response.text))
     logger.info(
-        "structured_query", question=question, code=code, attempt=attempt, rows=row_count,
+        "structured_query", attempt=attempt, rows=row_count,
         duration_ms=round((time.perf_counter() - started) * 1000, 2),
     )
     return code
@@ -476,12 +491,10 @@ def failure_reason(error: Exception) -> str:
     return "sql_error"
 
 
-def _finished(
-    result: QueryResult, code: str, question: str, row_count: int
-) -> DatasetAnswer | None:
+def _finished(result: QueryResult, code: str, row_count: int) -> DatasetAnswer | None:
     """Return the answer for SQL that ran, or None when it matched no rows."""
     if not result.rows or all(cell is None for row in result.rows for cell in row):
-        logger.info("structured_query_not_found", question=question, rows=row_count)
+        logger.info("structured_query_not_found", rows=row_count)
         record_table_query_failure("no_rows")
         return None
     return DatasetAnswer(

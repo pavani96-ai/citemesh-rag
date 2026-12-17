@@ -47,9 +47,19 @@ export interface AddFilesApi {
   ) => Promise<IngestResult>;
 }
 
+/** The two API calls that add files from Google Drive. */
+export interface AddDriveApi extends Pick<AddFilesApi, "ingestUpload"> {
+  importFromDrive: (
+    base: string,
+    collectionId: string,
+    accessToken: string,
+    fileIds: string[],
+  ) => Promise<UploadResult[]>;
+}
+
 /** Queue one stored upload for indexing and return a problem message, or null when queued. */
 async function queueOne(
-  api: AddFilesApi,
+  api: Pick<AddFilesApi, "ingestUpload">,
   base: string,
   collectionId: string,
   result: UploadResult,
@@ -77,6 +87,27 @@ export async function addFilesToCollection(
   files: File[],
 ): Promise<string[]> {
   const results = await api.uploadFiles(base, collectionId, files);
+  return queueAll(api, base, collectionId, results);
+}
+
+/** Import files picked in Drive and queue each stored one, with one message per file not queued. */
+export async function addDriveToCollection(
+  api: AddDriveApi,
+  base: string,
+  collectionId: string,
+  picked: { token: string; fileIds: string[] },
+): Promise<string[]> {
+  const results = await api.importFromDrive(base, collectionId, picked.token, picked.fileIds);
+  return queueAll(api, base, collectionId, results);
+}
+
+/** Queue every stored result, one after another, and collect the problem messages. */
+async function queueAll(
+  api: Pick<AddFilesApi, "ingestUpload">,
+  base: string,
+  collectionId: string,
+  results: UploadResult[],
+): Promise<string[]> {
   const problems: string[] = [];
   for (const result of results) {
     const problem = await queueOne(api, base, collectionId, result);

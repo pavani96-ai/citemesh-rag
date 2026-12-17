@@ -4,9 +4,11 @@ import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from kombu.exceptions import OperationalError
+
 from app.api import collection_delete
 from app.config.settings import Settings, get_settings
-from app.db import embedding_profile
+from app.db import embedding_profile, jobs
 from app.db.database import Db, connect_db
 from app.observability.logs import get_logger
 from app.observability.metrics import record_job_outcome
@@ -26,6 +28,7 @@ INDEX_TASK_NAME = "ingestion.index_document"
 GRAPH_TASK_NAME = "ingestion.build_graph"
 EXPIRE_TASK_NAME = "ingestion.expire_collections"
 MIGRATE_TASK_NAME = "ingestion.migrate_embeddings"
+PUBLISH_TASK_NAME = "ingestion.publish_outbox"
 
 
 @celery_app.task(name="ingestion.heartbeat")
@@ -53,6 +56,41 @@ def migrate_embeddings_task(collection_id: str) -> int:
         written = embedding_migration.migrate_collection(db, store, settings, collection_id)
         trace.finish({"chunks": written})
     return written
+
+
+@celery_app.task(name=PUBLISH_TASK_NAME)
+def publish_outbox_task() -> int:
+    """Send the index jobs that never reached the queue (it was down when they were saved).
+
+    A job can be delivered twice (sent, then not marked); indexing replaces what it wrote.
+    """
+    settings = get_settings()
+    sent = 0
+    with connect_db(settings.database_url) as db:
+        pending = jobs.unpublished_index_jobs(
+            db, settings.outbox_resend_grace_s, settings.outbox_resend_batch
+        )
+        for job in pending:
+            if not _publish_pending(db, job):
+                break
+            sent += 1
+    if pending:
+        logger.info("outbox_published", pending=len(pending), sent=sent)
+    return sent
+
+
+def _publish_pending(db: Db, job: jobs.PendingJob) -> bool:
+    """Send one unsent job and mark it. False when the queue is still down."""
+    try:
+        index_document_task.delay(
+            job.job_id, job.document_id, job.collection_id, job.workspace_id, job.filename,
+            job.storage_key,
+        )
+    except OperationalError:
+        logger.warning("queue_unavailable", job_id=job.job_id, document_id=job.document_id)
+        return False
+    jobs.mark_published_sync(db, job.job_id)
+    return True
 
 
 @celery_app.task(name="ingestion.index_document")

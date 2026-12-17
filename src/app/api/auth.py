@@ -15,7 +15,7 @@ from fastapi import Depends, Header, HTTPException, Request
 from app.api.google_identity import verify_google_token
 from app.config.settings import Settings, get_settings
 from app.db.collections import collection_membership, workspace_role
-from app.db.connection import get_db
+from app.db.connection import DB
 from app.db.database import AsyncDb
 from app.db.users import upsert_user
 from app.observability import bind_log_context
@@ -32,7 +32,7 @@ def bearer_token(authorization: str | None) -> str | None:
 
 async def current_user_id(
     request: Request, authorization: str | None = Header(default=None),
-    settings: Settings = Depends(get_settings), db: AsyncDb = Depends(get_db),
+    settings: Settings = Depends(get_settings), db: AsyncDb = DB,
 ) -> UUID:
     """Return the signed-in user's ID from a verified Google token, or the dev user locally.
 
@@ -70,6 +70,14 @@ async def authorize_collection(
     if write and role not in WRITE_ROLES:
         raise HTTPException(status_code=403, detail="Read-only access to this collection.")
     return workspace_id
+
+
+async def can_edit_collection(db: AsyncDb, collection_id: UUID, user_id: UUID) -> bool:
+    """Return whether the user's role may change the collection; 404 when they may not see it."""
+    membership = await collection_membership(db, collection_id, user_id)
+    if membership is None:
+        raise HTTPException(status_code=404, detail="Unknown collection.")
+    return membership[1] in WRITE_ROLES
 
 
 async def authorize_workspace_read(db: AsyncDb, workspace_id: UUID, user_id: UUID) -> None:

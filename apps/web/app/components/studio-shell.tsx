@@ -29,7 +29,7 @@ interface StudioShellProps {
 
 /** The left menu: workspaces, then collections, each a vertical list of links. */
 function StudioNav({ collectionId, current, reloadKey = 0 }: Omit<StudioShellProps, "children">) {
-  const collections = useCollections(reloadKey);
+  const { items: collections, failed, retry } = useCollections(reloadKey);
   const target = targetCollection(collectionId, collections);
   const path = collectionPath(current);
   return (
@@ -52,6 +52,14 @@ function StudioNav({ collectionId, current, reloadKey = 0 }: Omit<StudioShellPro
       </nav>
       <nav aria-label="Collections">
         <p className="studio-label">Collections</p>
+        {failed && (
+          <p className="studio-notice" role="alert">
+            Couldn&apos;t load collections.{" "}
+            <button type="button" onClick={retry}>
+              Retry
+            </button>
+          </p>
+        )}
         {collections.map((collection) => (
           <a
             key={collection.id}

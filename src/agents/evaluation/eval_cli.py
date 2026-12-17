@@ -6,7 +6,7 @@ as the gateway does, with its steps on the worker services over MCP (they must b
 `make research-up`; no discovery, so it adds no papers). Questions run one at a time so latency
 is not skewed. Prints the report as JSON on stdout; logs go to stderr. A row
 that fails keeps its error and the run goes on. Grading is done by hand afterwards
-(`agents.evaluation.eval_report`). Discovery adds papers to the collection, so run it last.
+(`agents.evaluation.eval_report`).
 """
 
 import argparse
@@ -86,7 +86,7 @@ async def run_loop(
         "cited_files": cited, "citations_valid": done.answer.limited_by != "citations",
         "kept_files": sorted({p.filename for p in done.relevant}), "steps": done.steps,
         "cost_usd": done.cost_usd, "limited_by": done.answer.limited_by,
-        "pending_papers": done.answer.pending_papers,
+        "suggested_papers": [paper.model_dump() for paper in done.answer.suggested_papers],
     }
 
 

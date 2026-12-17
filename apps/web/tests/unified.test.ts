@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -70,4 +71,18 @@ test("the waiting note names only the side still working", () => {
   assert.equal(waitingNote(true, true), "Waiting for both sides…");
   assert.equal(waitingNote(true, false), "Waiting for Custom RAG…");
   assert.equal(waitingNote(false, true), "Waiting for Query Mesh…");
+});
+
+test("each Ask run gets its own suggested-paper ticks", () => {
+  const page = readFileSync(new URL("../app/ask/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /<Answers\s+key=\{active\.id\}/);
+});
+
+test("deleting a research conversation asks first, on the page", () => {
+  const page = readFileSync(new URL("../app/research/page.tsx", import.meta.url), "utf8");
+  // A browser can block window.confirm, which made the button do nothing; ask on the page.
+  assert.doesNotMatch(page, /window\.confirm/);
+  assert.match(page, /onClick=\{\(\) => setDeleting\(conversation\)\}/);
+  assert.match(page, /removeConversation\(deleting\.id\)[\s\S]*?>\s*Yes, delete\s*<\/button>/);
+  assert.match(page, />\s*Keep\s*<\/button>/);
 });

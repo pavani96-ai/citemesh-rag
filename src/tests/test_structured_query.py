@@ -321,3 +321,15 @@ async def test_readonly_db_sets_read_only_and_timeout(monkeypatch: pytest.Monkey
     assert captured["url"] == "postgresql://reader@db/rag"
     assert "default_transaction_read_only=on" in captured["options"]
     assert "statement_timeout=7000" in captured["options"]
+
+
+def test_several_rows_and_columns_are_written_as_a_table() -> None:
+    """A multi-row result is a Markdown table; a single row stays `column: value` pairs."""
+    rows = [("a|b", Decimal("1.50")), ("two\nlines", Decimal("2"))]
+    table = table_query.QueryResult(columns=["name", "total"], rows=rows, truncated=True)
+    assert table_query.format_result(table) == (
+        "| name | total |\n|---|---|\n| a\\|b | 1.5 |\n| two lines | 2 |\n\n"
+        "(showing the first 2 rows)"
+    )
+    one = table_query.QueryResult(columns=["name", "total"], rows=rows[:1], truncated=False)
+    assert table_query.format_result(one) == "name: a|b; total: 1.5"

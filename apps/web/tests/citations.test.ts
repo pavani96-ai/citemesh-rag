@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { answerLines, splitCitations } from "../lib/citations";
+import { answerLines, splitCitations, textBlocks } from "../lib/citations";
 
 test("a Markdown rule line becomes a rule, not text", () => {
   const lines = answerLines("Intro\n---\n***\n___\nNext");
@@ -35,5 +35,38 @@ test("citation groups split into one marker per number", () => {
     { kind: "text", text: ", " },
     { kind: "cite", id: 2 },
     { kind: "text", text: "." },
+  ]);
+});
+
+test("lines that start with a pipe become one table, without the divider lines", () => {
+  const lines = answerLines("Scores:\n| Model | MedQA |\n|---|---:|\n| Ours | 43.6 [1] |\nEnd.");
+  assert.deepEqual(lines, [
+    { bullet: false, text: "Scores:" },
+    { bullet: false, text: "", table: [["Model", "MedQA"], ["Ours", "43.6 [1]"]] },
+    { bullet: false, text: "End." },
+  ]);
+});
+
+test("a passage's uneven table rows are padded and its other text is kept as written", () => {
+  const blocks = textBlocks("Before\n  indented\n |  | Bench\n | --- | ---\n| A | 1 | 2 |\n| alone");
+  assert.deepEqual(blocks, [
+    { text: "Before\n  indented" },
+    { table: [["", "Bench", ""], ["A", "1", "2"], ["alone", "", ""]] },
+  ]);
+  assert.deepEqual(textBlocks("|x| is the length."), [{ text: "|x| is the length." }]);
+});
+
+test("an escaped pipe stays inside its table cell", () => {
+  assert.deepEqual(textBlocks("| name | n |\n|---|---|\n| a\\|b | 1 |"), [
+    { table: [["name", "n"], ["a|b", "1"]] },
+  ]);
+});
+
+test("a row of blanks or single dashes is data, not a divider", () => {
+  assert.deepEqual(textBlocks("| a | b |\n|:---|---:|\n| - | - |\n|  |  |"), [
+    { table: [["a", "b"], ["-", "-"], ["", ""]] },
+  ]);
+  assert.deepEqual(textBlocks("| a | b |\n|--|-|\n| 1 | 2 |"), [
+    { table: [["a", "b"], ["1", "2"]] },
   ]);
 });

@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 
 from app.api import auth, upload_pipeline
 from app.api.main import app
-from app.api.routes import get_db
 from app.db import jobs
+from app.db.connection import get_db
 from app.db.jobs import RetryCandidate
 from app.workers import ingest
 

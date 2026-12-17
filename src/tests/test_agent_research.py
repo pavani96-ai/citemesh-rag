@@ -5,14 +5,16 @@ from uuid import UUID
 
 import httpx
 import pytest
+import structlog
 from agent_fixtures import COLLECTION_ID, passage_json
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel
 
 from agents.exceptions import CitationError, ModelOutputError
-from agents.llm import schemas
+from agents.llm import prompts, schemas
 from agents.llm.client import AgentLlm
-from agents.llm.grading import grade_passages
+from agents.llm.factory import passage_grader_model
+from agents.llm.grading import grade_passages, share_places
 from agents.llm.prompts import ANSWER_FAILED, CITATION_REJECTED, NOT_ANSWERABLE
 from agents.llm.synthesis import checked_answer, write_answer
 from agents.retrieval.factory import build_rag_client
@@ -41,6 +43,15 @@ class ScriptedLlm:
         value = self.replies.pop(0)
         assert isinstance(value, schema)
         return schemas.Reply(value, self.cost)
+
+    async def stream_reply[T: BaseModel](
+        self, prompt: str, schema: type[T], stage: str, on_text
+    ) -> schemas.Reply[T]:
+        """Return the next reply, sending its text to the sink word by word."""
+        reply = await self.reply(prompt, schema, stage)
+        for piece in reply.value.text.split(" "):
+            await on_text(piece if piece == reply.value.text.split(" ")[-1] else f"{piece} ")
+        return reply
 
 
 def grade(
@@ -118,6 +129,20 @@ async def test_not_enough_rewrites_the_query_and_searches_again(agent_settings: 
 
 
 @pytest.mark.anyio
+async def test_a_later_grade_keeps_what_an_earlier_grade_kept(agent_settings: Settings) -> None:
+    """A grader that rejects a passage it kept before, on the longer list, does not lose it."""
+    grader = ScriptedLlm(
+        grade(1, total=2, sufficient=False, missing="the dataset"),
+        schemas.QueryRewrite(query="CRAG benchmark dataset"),
+        grade(3, total=3),
+    )
+    writer = ScriptedLlm(schemas.DraftAnswer(answerable=True, text="Found [1][2]."))
+    _, answer = await run(agent_settings, rag_with([[1, 2], [2, 3]], []), grader, writer)
+
+    assert sorted(c.page for c in answer.citations) == [1, 3]
+
+
+@pytest.mark.anyio
 async def test_rewrite_cap_answers_with_what_is_missing(agent_settings: Settings) -> None:
     """After the last allowed rewrite the answer is written and says what is still missing."""
     capped = agent_settings.model_copy(update={"agent_max_rewrites": 1})
@@ -130,6 +155,24 @@ async def test_rewrite_cap_answers_with_what_is_missing(agent_settings: Settings
     assert len(seen) == 2 and len(grader.prompts) == 3
     assert answer.limited_by == "rewrites"
     assert answer.text.endswith("Not found in the retrieved passages: the training data")
+
+
+def test_a_new_question_is_not_narrowed_to_the_earlier_topic() -> None:
+    """"is web search used anywhere" after a Self-RAG question is about every paper."""
+    rules = " ".join(prompts.CONDENSE_PROMPT.split())
+    assert "does not point back to the earlier turns" in rules
+    assert "a new question may be about any paper" in rules
+
+
+def test_a_named_subject_is_never_unclear() -> None:
+    """ "How did they train Self-RAG?" was refused as unclear because it says "they"."""
+    assert "is not unclear, even when it also says" in prompts.CLASSIFY_CRITERIA["unclear"]
+
+
+def test_the_writer_is_told_to_compare_numbers_in_a_table() -> None:
+    """Scores across several methods are unreadable as a run of sentences."""
+    rules = " ".join(prompts.ANSWER_PROMPT.split())
+    assert "Markdown table" in rules and "[n] marker in a cell of each row" in rules
 
 
 @pytest.mark.anyio
@@ -251,6 +294,24 @@ async def test_grader_keeps_no_more_than_the_cap_in_rank_order(agent_settings: S
     assert [p.page for p in grading.relevant] == [1, 2]
 
 
+def test_the_cap_is_shared_between_papers() -> None:
+    """Papers take turns for the places, so the first-ranked paper cannot fill them all."""
+    first = passages(1, 2, 3, 4, 5)
+    other = [p.model_copy(update={"document_id": COLLECTION}) for p in passages(6, 7)]
+
+    assert [p.page for p in share_places(first + other, 4)] == [1, 2, 6, 7]
+    assert [p.page for p in share_places(first, 3)] == [1, 2, 3]
+
+
+def test_passages_are_graded_by_the_answer_model(agent_settings: Settings) -> None:
+    """Grading passages uses the larger model unless a model is named for it."""
+    name = {"agent_passage_grader_model": "judge-model"}
+    named = agent_settings.model_copy(update=name)
+
+    assert passage_grader_model(agent_settings) == agent_settings.gemini_model
+    assert passage_grader_model(named) == "judge-model"
+
+
 @pytest.mark.anyio
 async def test_prompts_ask_for_every_paper_when_the_question_spans_several(
     agent_settings: Settings,
@@ -305,8 +366,11 @@ async def test_model_reply_that_misses_its_schema_is_an_error() -> None:
             raise RuntimeError(self.message)
 
     cut = GeminiJson(CutOffLlm("Response was terminated early: MAX_TOKENS"), "m", settings)  # type: ignore[arg-type]
-    with pytest.raises(ModelOutputError):
+    with structlog.testing.capture_logs() as logs, pytest.raises(ModelOutputError):
         await cut.reply("p", schemas.QueryRewrite, "agent_rewrite")
+    assert logs[0]["reason"] == "MAX_TOKENS" and logs[0]["stage"] == "agent_rewrite"
+    # The writer and the grader see a whole passage (they run to 2000 characters).
+    assert Settings().agent_grade_passage_chars >= 2000
     other = GeminiJson(CutOffLlm("boom"), "m", settings)  # type: ignore[arg-type]
     with pytest.raises(RuntimeError, match="boom"):
         await other.reply("p", schemas.QueryRewrite, "agent_rewrite")
@@ -326,6 +390,12 @@ class BrokenLlm:
     ) -> schemas.Reply[T]:
         """Raise the error the client raises for a reply that ended before it was complete."""
         raise ModelOutputError(stage)
+
+    async def stream_reply[T: BaseModel](
+        self, prompt: str, schema: type[T], stage: str, on_text
+    ) -> schemas.Reply[T]:
+        """A streamed reply that ends early fails the same way."""
+        return await self.reply(prompt, schema, stage)
 
 
 @pytest.mark.anyio

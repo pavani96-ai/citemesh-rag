@@ -6,7 +6,13 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
-import { collectionInfo, collectionTitle, listCollections, setCollectionResearch } from "../lib/api";
+import {
+  collectionInfo,
+  collectionTitle,
+  listCollections,
+  loadWithRetry,
+  setCollectionResearch,
+} from "../lib/api";
 
 const realFetch = globalThis.fetch;
 
@@ -79,4 +85,25 @@ test("the research flag is read from the list and changed with a PUT", async () 
   assert.equal(put.url, "http://api.test/collections/c1/research");
   assert.equal(put.method, "PUT");
   assert.deepEqual(JSON.parse(put.body), { research: false });
+});
+
+test("a load that fails while the API restarts is tried again", async () => {
+  let calls = 0;
+  const load = async () => {
+    calls += 1;
+    if (calls < 3) throw new Error("down");
+    return ["a"];
+  };
+  assert.deepEqual(await loadWithRetry(load, [0, 0, 0]), ["a"]);
+  assert.equal(calls, 3);
+});
+
+test("a load that keeps failing reports the failure instead of an empty list", async () => {
+  let calls = 0;
+  const load = async () => {
+    calls += 1;
+    throw new Error("down");
+  };
+  await assert.rejects(loadWithRetry(load, [0, 0]), /down/);
+  assert.equal(calls, 3);
 });

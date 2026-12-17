@@ -18,7 +18,8 @@ RESPONSES = [
     (models.Passage, "Passage"), (models.CitedPassage, "CitedPassage"), (models.Answer, "Answer"),
     (models.DocumentOut, "DocumentOut"), (models.UploadResult, "UploadResult"),
     (models.IngestOut, "IngestOut"), (models.JobOut, "JobOut"), (models.MeOut, "MeOut"),
-    (models.CollectionOut, "CollectionOut"),
+    (models.CollectionOut, "CollectionOut"), (models.ResearchTurnOut, "ResearchTurnOut"),
+    (models.ConversationDetail, "ConversationDetail"),
 ]
 
 
@@ -28,6 +29,7 @@ RAG_SCHEMAS: dict[str, Any] = OPENAPI["components"]["schemas"]
 REQUESTS = [
     (models.SearchRequest, "SearchIn"), (models.AskRequest, "AskIn"),
     (models.IngestRequest, "IngestIn"), (models.IngestItem, "IngestItem"),
+    (models.ResearchTurnIn, "ResearchTurnIn"),
 ]
 
 

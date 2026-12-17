@@ -17,7 +17,7 @@ Cache keys are exact-match fingerprints of the normalized question, the collecti
 3. Read with a timeout. On a hit, return the cached answer and set `cache.hit=true` on the span.
 4. On a miss, run the graph, then store the result with a TTL from settings.
 5. If Redis errors or times out, log the error type and answer uncached.
-6. Never cache an answer that failed validation, hit a guard rail, was refused, was stopped by a cap, or has `pending_papers` (queued papers will change it once ingested).
+6. Never cache an answer that failed validation, hit a guard rail, was refused, was stopped by a cap, or has `suggested_papers` (adding one would change it).
 
 ## Retention
 

@@ -7,12 +7,13 @@ from pydantic import Field
 
 from agents.llm.prompts import ARXIV_REF_PATTERN
 from agents.papers.arxiv.models import ArxivPaper
+from agents.supervisor.state import SuggestedPaper
 from agents.workers.contracts.base import Report, SkillSpec, Task
 from app.config.settings import ArxivCategory
 
 
 class FindTask(Task):
-    """Find papers the collection lacks on arXiv, and have them queued for ingestion."""
+    """Find papers the collection lacks on arXiv. Nothing is added."""
 
     collection_id: UUID
     question: str
@@ -20,15 +21,15 @@ class FindTask(Task):
 
 
 class FindReport(Report):
-    """How many arXiv hits there were and the papers that were queued (title, ID, link)."""
+    """How many arXiv hits there were and the new papers among them, for the user to pick."""
 
     found: int = 0
-    queued_papers: list[str] = []
+    suggested: list[SuggestedPaper] = []
 
 
 FIND_PAPERS = SkillSpec(
     "discovery", "find_papers",
-    "Search arXiv for papers the collection does not hold and have them queued for ingestion.",
+    "Search arXiv for papers the collection does not hold; nothing is added.",
     FindTask, FindReport,
 )
 

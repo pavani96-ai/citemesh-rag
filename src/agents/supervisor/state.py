@@ -23,6 +23,16 @@ class Citation(BaseModel):
     page: int
 
 
+class SuggestedPaper(BaseModel):
+    """One arXiv paper a run found and did not add: the user decides."""
+
+    model_config = ConfigDict(frozen=True)
+
+    arxiv_id: str  # with its version, e.g. 2411.00002v1
+    title: str
+    url: str
+
+
 class CitedAnswer(BaseModel):
     """The answer returned to the user. limited_by names the cap that stopped it, if any."""
 
@@ -31,8 +41,8 @@ class CitedAnswer(BaseModel):
     text: str
     citations: list[Citation]
     limited_by: str | None = None
-    # Titles of papers a question queued for background ingestion: not in this answer yet.
-    pending_papers: list[str] = []
+    # Papers found on arXiv that may cover what is missing. None is added until the user asks.
+    suggested_papers: list[SuggestedPaper] = []
 
 
 class Turn(BaseModel):
@@ -46,8 +56,9 @@ class Turn(BaseModel):
 
 Decision = Literal["enough", "rewrite"]
 # lookup and summary go to the RAG's own routed answer; multihop and research run the loop (a
-# multihop question searches by parts); off_topic is refused with no search.
-Route = Literal["lookup", "summary", "multihop", "research", "off_topic"]
+# multihop question searches by parts); off_topic is refused with no search, and unclear asks the
+# user which paper or method is meant; catalog lists the documents, with no search.
+Route = Literal["lookup", "summary", "multihop", "research", "off_topic", "unclear", "catalog"]
 
 
 class MeshState(TypedDict):
@@ -57,7 +68,7 @@ class MeshState(TypedDict):
     collection_id: UUID
     trace_id: str  # also sent to the RAG as X-Request-ID
     passages: NotRequired[list[Passage]]  # every passage retrieved so far, without repeats
-    answer: NotRequired[CitedAnswer]
+    answer: NotRequired[CitedAnswer | None]
     steps: NotRequired[int]
     tool_calls: NotRequired[int]
     cost_usd: NotRequired[float]
@@ -68,11 +79,10 @@ class MeshState(TypedDict):
     relevant: NotRequired[list[Passage]]  # passages the grader kept, best first
     decision: NotRequired[Decision]  # the grader's verdict on the passages kept so far
     missing: NotRequired[str]  # what the grader says is still needed (model text: never logged)
-    # Discovery (milestone 4): the grader's delegations to Discovery so far, and titles of the
-    # papers the last one queued for background ingestion (not searchable until the ingest task
-    # is done).
+    # Discovery (milestone 4): the grader's delegations to Discovery so far, and the papers the
+    # last one found (not in the collection).
     discoveries: NotRequired[int]
-    pending_papers: NotRequired[list[str]]
+    suggested_papers: NotRequired[list[SuggestedPaper]]
     # Conversation memory (2026-12-11). The thread is the conversation, so these three outlive
     # one question (every other field above is reset when a question starts).
     asked: NotRequired[str]  # the question as the user typed it (user text: never logged)

@@ -3,11 +3,22 @@
 """Pydantic models for HTTP requests and responses, and provider response payloads."""
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from typesafe_sdk import ChoiceAnswer, SystemOneResponse
+
+from app.rag.prompts.patterns import DRIVE_FILE_ID_PATTERN
 
 ResponseFormat = Literal["auto", "prose", "bullets"]
 ResponseLength = Literal["brief", "standard", "detailed"]
@@ -45,6 +56,7 @@ class CollectionOut(BaseModel):
     workspace_id: UUID
     title: str
     research: bool
+    can_edit: bool = False  # the caller's role may add to or change the collection
 
 
 class EmbeddingProfileIn(BaseModel):
@@ -74,6 +86,31 @@ class LinkUpload(BaseModel):
     """A web link to download and store as one document."""
 
     url: str = Field(min_length=8, max_length=2048)
+
+
+class DriveFile(BaseModel):
+    """The name and type Google Drive gives for one file."""
+
+    name: str = Field(min_length=1)
+    mime_type: str = Field(validation_alias="mimeType")
+
+
+class DriveUpload(BaseModel):
+    """Files picked in Google Drive, with the access token that may read them.
+
+    The token is a SecretStr so it is never written by a log or a repr.
+    """
+
+    access_token: SecretStr = Field(min_length=10, max_length=4096)
+    file_ids: list[Annotated[str, StringConstraints(pattern=DRIVE_FILE_ID_PATTERN)]] = Field(
+        min_length=1, max_length=1000
+    )
+
+    @field_validator("file_ids")
+    @classmethod
+    def each_file_once(cls, value: list[str]) -> list[str]:
+        """Drop repeats, keeping the order picked."""
+        return list(dict.fromkeys(value))
 
 
 class UploadResult(BaseModel):
@@ -123,6 +160,9 @@ class SearchIn(BaseModel):
     multihop: bool = False
     # Search only this ready document (the router sets it when the question names a document).
     document_id: UUID | None = None
+    # Set by the router for a question about every file at once: the passages are the opening
+    # of each ready document, with no search. /search ignores it.
+    overview: bool = False
 
 
 class HistoryMessage(BaseModel):
@@ -185,6 +225,15 @@ class ExecutedQuery(BaseModel):
     rows: list[list[Any]]
 
 
+class CachedAnswer(BaseModel):
+    """What the document routes keep in the exact-match answer cache."""
+
+    answer: str
+    sources: list[CitedPassage]
+    route: Literal["hybrid", "sql", "summary"]
+    executed_sql: list[ExecutedQuery] = Field(default_factory=list)
+
+
 class Answer(BaseModel):
     """An answer, its cited passages, and the route that answered it (None when not routed).
 
@@ -242,6 +291,66 @@ class ChatIn(BaseModel):
     conversation_id: UUID | None = None
 
 
+ConversationKind = Literal["chat", "research"]
+
+
+class SavedCitation(BaseModel):
+    """One source of a saved research answer, with the passage text the viewer shows."""
+
+    marker: int = Field(ge=1)
+    chunk_id: UUID
+    document_id: UUID
+    filename: str = Field(max_length=500)
+    page: int
+    text: str = Field(max_length=20000)
+
+
+class SavedStep(BaseModel):
+    """One finished step of a saved research run."""
+
+    step: str = Field(max_length=40)
+    text: str = Field(max_length=500)
+    next: str = Field(max_length=40)
+    found: int | None = None
+    kept: int | None = None
+
+
+class SavedPaper(BaseModel):
+    """One arXiv paper a saved run suggested."""
+
+    arxiv_id: str = Field(max_length=40)
+    title: str = Field(max_length=500)
+    url: str = Field(max_length=500, pattern=r"^https?://")
+
+
+class ResearchRecord(BaseModel):
+    """What the research view shows for one saved answer, beside the answer text."""
+
+    citations: list[SavedCitation] = Field(default=[], max_length=100)
+    statuses: list[SavedStep] = Field(default=[], max_length=100)
+    suggested_papers: list[SavedPaper] = Field(default=[], max_length=50)
+    limited_by: str | None = Field(default=None, max_length=40)
+    trace_id: str = Field(default="", max_length=64)
+    elapsed_ms: int = Field(default=0, ge=0)
+
+
+class ResearchTurnIn(BaseModel):
+    """One finished research turn to save. `turn_id` makes a resend save nothing twice."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: UUID
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=40000)
+    run: ResearchRecord
+
+
+class ResearchTurnOut(BaseModel):
+    """The conversation a research turn was saved in."""
+
+    title: str
+
+
 class ConversationOut(BaseModel):
     """A saved conversation in the collection's history list."""
 
@@ -257,6 +366,7 @@ class MessageOut(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     citations: list[CitedPassage]
+    research: ResearchRecord | None = None  # research answers only
     created_at: datetime
 
 
@@ -358,7 +468,14 @@ class RouteAnswers(SystemOneResponse):
     document: ChoiceAnswer | None = None
     multihop: ChoiceAnswer | None = None
     whole_document: ChoiceAnswer | None = None
+    overview: ChoiceAnswer | None = None
     injection: ChoiceAnswer | None = None
+
+
+class StandaloneAnswers(SystemOneResponse):
+    """The decision model's reply: whether a question needs the earlier conversation."""
+
+    alone: ChoiceAnswer
 
 
 class AnswerRailAnswers(SystemOneResponse):
@@ -383,6 +500,8 @@ class RouteDecision(BaseModel):
     dataset_number: int | None = None
     # sql only: a second table the one query joins with the first (1-based, like dataset_number).
     join_dataset_number: int | None = None
+    # hybrid only: the question is about every file at once.
+    overview: bool = False
     document_number: int | None = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     reason: str = Field(default="", max_length=300)

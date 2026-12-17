@@ -1,7 +1,8 @@
-"""Build the TypeSafe AI client that makes routing decisions.
+"""Build the TypeSafe AI client that makes routing decisions: the one place both the RAG and the
+QueryMesh agents get one (owner, 2026-12-12), like `app.config.gemini`.
 
-The router only picks a route with this client. It never writes query text. Without an API key,
-no client is built and the question fails with 503 (never document search). A busy router is
+A caller only picks a choice with this client. It never writes query text. Without an API key,
+no client is built and the question fails (never document search). A busy router is
 retried by the SDK's own retry policy, set from ROUTER_MAX_RETRIES and the backoff settings.
 """
 

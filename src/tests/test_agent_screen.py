@@ -157,6 +157,7 @@ CHAT = {
     "small_talk": [
         "hi", "Hello!", "hey there", "good morning", "how are you", "thanks", "thank you so much",
         "ok thanks", "bye", "okay", "cool", "hii", "Hi, how are you?", "namaste", "got it",
+        "thank you, that helped", "thanks, that was really useful",
     ],
     "about_assistant": [
         "what is ur name", "ok what is your age", "who are you", "What are you?",

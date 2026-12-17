@@ -14,23 +14,34 @@ from app.config.settings import Settings
 
 
 def build_models(settings: Settings) -> ResearchModels:
-    """Return the grader model (small) and the answer model for the research loop.
+    """Return the grader model (small), the answer model, and the passage-grading model.
 
-    With MODEL_FALLBACK each one falls back to the other when the provider is out.
+    With MODEL_FALLBACK each one falls back to another when the provider is out.
     """
     grader = settings.agent_grader_model or settings.gemini_summary_model
     writer = settings.agent_answer_model or settings.gemini_model
     small = GeminiJson(_gemini(settings, grader), grader, settings)
     large = GeminiJson(_gemini(settings, writer), writer, settings)
+    judging = passage_grader_model(settings)
+    limit = settings.agent_grade_timeout_ms
+    judge = GeminiJson(_gemini(settings, judging, limit), judging, settings)
     if settings.model_fallback and grader != writer:
-        return ResearchModels(FallbackLlm(small, large), FallbackLlm(large, small))
-    return ResearchModels(small, large)
+        other = small if judging != grader else large
+        return ResearchModels(
+            FallbackLlm(small, large), FallbackLlm(large, small), FallbackLlm(judge, other)
+        )
+    return ResearchModels(small, large, judge)
 
 
-def _gemini(settings: Settings, model: str) -> LLM:
+def passage_grader_model(settings: Settings) -> str:
+    """Return the model that grades passages: the answer model unless one is named for it."""
+    return settings.agent_passage_grader_model or settings.gemini_model
+
+
+def _gemini(settings: Settings, model: str, timeout_ms: int | None = None) -> LLM:
     """Return a Gemini chat model with the output cap and thinking level set."""
     config = types.GenerateContentConfig(
         max_output_tokens=settings.agent_max_output_tokens,
         thinking_config=types.ThinkingConfig(thinking_level="LOW"),
     )
-    return build_gemini(settings, model, config)
+    return build_gemini(settings, model, config, timeout_ms)

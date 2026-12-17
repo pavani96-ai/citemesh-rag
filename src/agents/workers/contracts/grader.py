@@ -4,7 +4,7 @@ conversation memory calls (condense a follow-up, summarize older turns)."""
 from uuid import UUID
 
 from agents.retrieval.models import Passage
-from agents.supervisor.state import Route, Turn
+from agents.supervisor.state import Route, SuggestedPaper, Turn
 from agents.workers.contracts.base import Report, SkillSpec, Task
 
 
@@ -21,8 +21,8 @@ class GradeTask(Task):
 class GradeReport(Report):
     """The kept passages (best first), whether they are enough, and what is missing.
 
-    delegated: the grader asked Discovery for papers. pending_papers: titles it queued for
-    background ingestion. peer_error: the delegation failed (the grade itself stands).
+    delegated: the grader asked Discovery for papers. suggested: the ones it found (not
+    added). peer_error: the delegation failed (the grade itself stands).
     """
 
     relevant: list[Passage] = []
@@ -30,7 +30,7 @@ class GradeReport(Report):
     missing: str = ""
     needs_papers: bool = False
     delegated: bool = False
-    pending_papers: list[str] = []
+    suggested: list[SuggestedPaper] = []
     peer_error: str | None = None
 
 

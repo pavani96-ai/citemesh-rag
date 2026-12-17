@@ -70,7 +70,7 @@ def corpus_version(documents: list[DocumentOut]) -> str:
 def cacheable(answer: CitedAnswer) -> bool:
     """True for a cited answer no cap stopped, with no paper pending and not a refusal."""
     return bool(
-        answer.citations and answer.limited_by is None and not answer.pending_papers
+        answer.citations and answer.limited_by is None and not answer.suggested_papers
         and not answer.text.startswith(NOT_ANSWERABLE)
     )
 

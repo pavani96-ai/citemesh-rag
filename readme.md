@@ -4,7 +4,7 @@ Upload PDFs, Word files, slides, scans, spreadsheets, and JSON into a private co
 
 | | |
 |---|---|
-| **Eval (155 questions, 2026-12-09, current stack)** | **91% pass** (141/155, hand-graded) · 100% route accuracy · 92% evidence recall · first token 11.5 s median, 27.9 s p95 |
+| **Eval (155 questions, 2026-12-09, current stack)** | **91% pass** (141/155, AI-graded) · 100% route accuracy · 92% evidence recall · first token 11.5 s median, 27.9 s p95 |
 | **Retrieval (RAGAS)** | context recall **0.92** · context precision 0.55 |
 | **Cost** | about **$0.015 per question** across all model calls |
 | **Prompt injection** | 14/14 refused by the router's own call in **about 0.4–0.5 s**, no extra model call, nothing searched |
@@ -190,12 +190,12 @@ flowchart LR
 Built and run live, but not all of it accepted against its milestone checks ([docs/plan.md](docs/plan.md), "QueryMesh"):
 
 - **RAG client and arXiv client.** A typed async client with timeouts and retries that honor `Retry-After`, and an arXiv client limited to one request every 3 s per process.
-- **Ingestion.** `make ingest` fetches recent arXiv papers, uploads each PDF, queues indexing, and waits for the job. A registry table (`agents.papers`, its own schema and role) means a paper version is never ingested twice. A daily Celery task (Compose service `arxiv-daily`, profile `agents`) does the same on a schedule, and a queue task ingests papers that questions asked for in the background.
-- **The loop.** Retrieve, then grade each passage with a small model, then rewrite the query and search again (at most twice) when too little passed, or, once per question, search arXiv for papers the collection lacks and queue up to five of them for background ingestion when the grader says the missing part is in papers it does not hold. The answer is written from the passages in hand and lists the papers still pending. It is cited to the kept passages; a citation to a passage that was not kept withholds the answer. Step, tool-call, and cost caps come from settings. A refusal now says what is missing.
+- **Ingestion.** `make ingest` fetches recent arXiv papers, uploads each PDF, queues indexing, and waits for the job. A registry table (`agents.papers`, its own schema and role) means a paper version is never ingested twice. A daily Celery task (Compose service `arxiv-daily`, profile `agents`) does the same on a schedule, and a queue task ingests, in the background, the papers users picked from an answer's suggestions. `make up` and `make research-up` start that service.
+- **The loop.** Retrieve, then grade each passage with a small model, then rewrite the query and search again (at most once) when too little passed, or, once per question, search arXiv for papers the collection lacks and suggest up to five of them when the grader says the missing part is in papers it does not hold. A question adds nothing: the user ticks the papers to add. The answer is written from the passages in hand and lists the suggestions. It is cited to the kept passages; a citation to a passage that was not kept withholds the answer. Step, tool-call, and cost caps come from settings. A refusal now says what is missing.
 - **Workers.** Retrieval, grader, synthesizer, discovery, and ingestion run as separate Compose services (`worker-<name>`). Each skill is declared once and served as an MCP tool and an A2A skill; the gateway calls them over MCP, and the grader reaches Discovery, and Discovery reaches Ingestion, over A2A, with one trace and one remaining budget carried on every hop. The tools include `search_arxiv`, `get_paper`, `ingest_paper`, `ingest_status`, and `check_citations`. `AGENT_WORKERS=local` runs the same workers in one process (CLI, evals, tests).
-- **Answer cache.** The gateway keeps cited answers in Redis for an hour (`AGENT_CACHE_TTL_SECONDS`, 0 turns it off), keyed by the question, the collection, and the collection's document list, which is read through the RAG first so access checks still apply. It never stores refusals, capped answers, answers without citations, or answers that still have papers pending, and a Redis failure is just a miss. Checked live on 2026-12-10: a Self-RAG question took 10.9 s, the same question again 0.14 s.
+- **Answer cache.** The gateway keeps cited answers in Redis for an hour (`AGENT_CACHE_TTL_SECONDS`, 0 turns it off), keyed by the question, the collection, and the collection's document list, which is read through the RAG first so access checks still apply. It never stores refusals, capped answers, answers without citations, or answers with suggested papers, and a Redis failure is just a miss. Checked live on 2026-12-10: a Self-RAG question took 10.9 s, the same question again 0.14 s.
 - **Screening and chat.** A question screen blocks listed injection patterns before any model call; greetings and questions about the assistant get a fixed reply; "which papers do you have" is answered from the document list.
-- **Gateway and Research mode.** `make up` starts the gateway (`make research-up` rebuilds just it) on port 8100 (`POST /query/stream`, server-sent events); the web app's Research mode shows the run as a trail of steps, then the cited answer; the Mesh card says how many passages were kept and whether the answer cited any.
+- **Gateway and Research mode.** `make up` starts the gateway (`make research-up` rebuilds just it) on port 8100 (`POST /query/stream`, server-sent events); the web app's Research mode shows the run as a trail of steps, then the cited answer; the Mesh card says how many passages were kept and whether the answer cited any. When papers seem to be missing, the answer suggests arXiv papers and adds none; tick the ones you want (`POST /papers/add`).
 - **Agent eval.** 40 questions in three modes. On 2026-12-10 the loop passed 0.775, with discovery 0.775 and direct RAG 0.55 (the loop's lead is the 8 injection rows the RAG's router refuses). The owner accepted the loop milestone with caveats.
 
 **Not done yet:** a Postgres checkpointer, saved research turns and follow-up rewriting, the supervisor's lookup route (built, off until it is evaluated), a real paper ingested end to end through the background queue, the five new paper tools checked live, and live checks of sign-in (mocked tests only). The 3 s arXiv limit is per process, so the discovery worker, the ingestion worker, and the queue task can together go faster than one request every 3 s.
@@ -214,6 +214,16 @@ Built and run live, but not all of it accepted against its milestone checks ([do
 Research and Ask need the gateway, which `make up` starts (`make research-up` starts it alone).
 
 **Sign-in (optional locally).** With no client ID the web app has no sign-in and the API acts as its dev user. To turn sign-in on, create an OAuth client ID (type "Web application", with the web app's address as an authorized JavaScript origin) in Google Cloud Console, then set the same ID as `GOOGLE_OAUTH_CLIENT_ID` (API) and `NEXT_PUBLIC_GOOGLE_CLIENT_ID` (web, read at build time, so rebuild the web image). Set `GATEWAY_REQUIRE_SIGN_IN=true` to make the gateway refuse requests without a token. The signed-in user also needs a row in `workspace_members` to see collections (nothing creates it automatically yet). This path has not been run against a real Google client yet.
+
+**Add from Google Drive (optional).** The documents panel can copy files picked in Drive; they are ingested like uploads (Docs, Sheets and Slides become `.docx`, `.xlsx`, `.pptx`; nothing is synced). Enable the Drive and Picker APIs, create a browser API key restricted to the Picker API and to the web app's address, add the `drive.file` scope to the OAuth consent screen, and set `NEXT_PUBLIC_GOOGLE_CLIENT_ID`, `NEXT_PUBLIC_GOOGLE_API_KEY` and `NEXT_PUBLIC_GOOGLE_PROJECT_NUMBER` before building the web image. With any of them empty the button is hidden.
+
+```bash
+gcloud services enable drive.googleapis.com picker.googleapis.com
+gcloud services api-keys create --display-name=rag-drive-picker \
+  --api-target=service=picker.googleapis.com \
+  --allowed-referrers="http://localhost:3000/*,http://127.0.0.1:3000/*"
+gcloud projects describe "$(gcloud config get-value project)" --format='value(projectNumber)'
+```
 
 ---
 
@@ -253,7 +263,7 @@ Run `full-vertex-20261209`: all 155 questions on `/ask` and every question excep
 
 How rows are graded:
 - **Deterministic checks** for table, injection, off-topic rows: exact values, refusals, and safety.
-- **By hand** for the free-text answers (novel, IRS, broad, summary, cross-source, follow-ups): graded by Claude subagents against the reference as correct, partial, wrong, or refused (the eval's built-in LLM judge was off). Only **correct** counts as a pass, and so does a decline on a question the documents cannot answer (H08, H09, where the question assumes a fact that is not in the text). Partial answers count as fails.
+- **By AI graders** for the free-text answers (novel, IRS, broad, summary, cross-source, follow-ups): graded by Claude subagents against the reference as correct, partial, wrong, or refused (the eval's built-in LLM judge was off). Only **correct** counts as a pass, and so does a decline on a question the documents cannot answer (H08, H09, where the question assumes a fact that is not in the text). Partial answers count as fails.
 
 | Question kind | n | Pass | Pass on 2026-12-08 | First token (median) |
 |---|---:|---:|---:|---:|
@@ -402,7 +412,7 @@ QueryMesh (needs `make up`):
 ```bash
 make ask Q="What are activation functions used for?" COLLECTION_ID=<uuid>   # the research loop; prints the cited answer as JSON
 make ingest COLLECTION_ID=<uuid> INGEST_ARGS="--category cs.CL --days 7 --limit 5"   # fetch recent arXiv papers and ingest them
-make research-up                                   # (re)start only the gateway on :8100 (`make up` already does)
+make research-up                                   # (re)start the gateway on :8100, its workers, and arxiv-daily (`make up` already does)
 ```
 
 Other targets: `make migrate` (apply pending SQL migrations; `make up` runs it), `make down`, `make graph COLLECTION_ID=<uuid>` (build the knowledge graph for documents already indexed), `make metrics`.
